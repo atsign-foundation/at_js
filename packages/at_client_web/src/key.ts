@@ -1,3 +1,4 @@
+import { AtError } from './error.js';
 import type { AtKey } from './index.js';
 
 /** A key as the bridge takes it: absent fields are left out. */
@@ -24,58 +25,37 @@ export function toBridgeKey(key: AtKey, namespace: string): BridgeKey {
   return bridgeKey;
 }
 
+/** The parts of a notification's key, as the bridge parses and verifies them. */
+export interface BridgeKeyParts {
+  name: string;
+  namespace: string | null;
+  sharedWith: string | null;
+  sharedBy: string;
+  isPublic: boolean;
+  isCached: boolean;
+}
+
 /**
- * The `AtKey` a key string names: `[cached:][public:|@with:]key.namespace[@by]`.
- * The namespace is [namespace] when the key ends in it, else the last
- * dot-separated segment; a key with no dot has none and is marked
- * `noNamespace`. The `public:` and `cached:` prefixes are kept as flags, so
- * the result names the same record when passed back to the client.
+ * The `AtKey` a notification's [parts] name, owned by [from]. A key with no
+ * namespace is marked `noNamespace`; the `public` and `cached` flags are kept,
+ * so the result names the same record when passed back to the client. Parts
+ * of another shape throw `AtError` `bad_key`.
  */
-export function parseKey(text: string, namespace?: string): AtKey {
-  let rest = text;
-  const key: Partial<AtKey> = {};
-
-  if (rest.startsWith('cached:')) {
-    key.cached = true;
-    rest = rest.slice('cached:'.length);
+export function keyFromParts(parts: BridgeKeyParts, from: string): AtKey {
+  const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+  const optional = (value: unknown): value is string | null => value === null || text(value);
+  if (
+    typeof parts !== 'object' || parts === null ||
+    !text(parts.name) || !optional(parts.namespace) || !optional(parts.sharedWith)
+  ) {
+    throw new AtError('notification keyParts: missing or malformed', 'bad_key');
   }
-
-  if (rest.startsWith('public:')) {
-    key.public = true;
-    rest = rest.slice('public:'.length);
-  } else if (rest.startsWith('@')) {
-    const colon = rest.indexOf(':');
-    if (colon > 0) {
-      key.sharedWith = rest.slice(0, colon);
-      rest = rest.slice(colon + 1);
-    }
-  }
-
-  const at = rest.lastIndexOf('@');
-  if (at >= 0) {
-    key.sharedBy = rest.slice(at);
-    rest = rest.slice(0, at);
-  }
-
-  const suffix = namespace === undefined ? undefined : `.${namespace}`;
-  const dot = rest.lastIndexOf('.');
-  if (suffix !== undefined && rest.endsWith(suffix) && rest.length > suffix.length) {
-    key.key = rest.slice(0, -suffix.length);
-    key.namespace = namespace;
-  } else if (dot > 0) {
-    key.key = rest.slice(0, dot);
-    key.namespace = rest.slice(dot + 1);
-  } else {
-    key.key = rest;
-    key.noNamespace = true;
-  }
-
-  const ordered: AtKey = { key: key.key! };
-  if (key.namespace !== undefined) ordered.namespace = key.namespace;
-  if (key.sharedWith !== undefined) ordered.sharedWith = key.sharedWith;
-  if (key.sharedBy !== undefined) ordered.sharedBy = key.sharedBy;
-  if (key.public) ordered.public = true;
-  if (key.cached) ordered.cached = true;
-  if (key.noNamespace) ordered.noNamespace = true;
-  return ordered;
+  const key: AtKey = { key: parts.name };
+  if (parts.namespace === null) key.noNamespace = true;
+  else key.namespace = parts.namespace;
+  if (parts.sharedWith !== null) key.sharedWith = parts.sharedWith;
+  key.sharedBy = from;
+  if (parts.isPublic === true) key.public = true;
+  if (parts.isCached === true) key.cached = true;
+  return key;
 }

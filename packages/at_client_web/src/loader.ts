@@ -1,11 +1,12 @@
 import { AtError } from './error.js';
-import type { BridgeKey } from './key.js';
+import type { BridgeKey, BridgeKeyParts } from './key.js';
 
 /** A bridge notification as the Dart side delivers it. */
 export interface BridgeNotification {
   id: string;
   from: string;
   key: string;
+  keyParts: BridgeKeyParts;
   value: string | null;
   epochMillis: number;
   operation: 'update' | 'delete';

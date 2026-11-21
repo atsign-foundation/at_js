@@ -158,12 +158,12 @@ describe('error mapping', () => {
 
   it('maps every code through unchanged', async () => {
     for (const code of [
-      'pkam_refused', 'offline', 'onboarding_incomplete', 'enrollment_denied', 'closed',
-      'unsupported', 'internal', 'bad_key',
+      'pkam_refused', 'offline', 'onboarding_incomplete', 'enrollment_denied',
+      'enrollment_conveyance_failed', 'closed', 'unsupported', 'internal', 'bad_key',
       'COLLECTION_INVALID_ARGUMENT', 'COLLECTION_ITEM_NOT_FOUND', 'COLLECTION_ITEM_NOT_OWNER',
       'COLLECTION_ITEM_ALREADY_EXISTS', 'COLLECTION_ITEM_HAS_SUB_ITEMS', 'COLLECTION_ITEM_UNREADABLE',
-      'COLLECTION_TYPE_MISMATCH', 'COLLECTION_ITEM_WRONG_TYPE', 'COLLECTION_PARTIAL_FAILURE',
-      'COLLECTION_FAILED',
+      'COLLECTION_ITEM_TOO_DEEP', 'COLLECTION_TYPE_MISMATCH', 'COLLECTION_ITEM_WRONG_TYPE',
+      'COLLECTION_PARTIAL_FAILURE', 'COLLECTION_FAILED',
     ]) {
       bridge.create.mockRejectedValueOnce({ code, message: code });
       expect((await rejection(AtClient.create(opts))).code).toBe(code);
@@ -226,17 +226,22 @@ describe('pairing', () => {
   });
 });
 
-describe('subscribe', () => {
-  const payload = (over: Record<string, unknown> = {}) => ({
-    id: 'n1',
-    from: '@alice',
-    key: '@alice:rpc.req.1.tally@alice',
-    value: 'ping',
-    epochMillis: 1,
-    operation: 'update',
-    ...over,
-  });
+const noteFromBob = {
+  key: 'note.tally@bob',
+  keyParts: { name: 'note', namespace: 'tally', sharedWith: null, sharedBy: '@bob', isPublic: false, isCached: false },
+};
+const payload = (over: Record<string, unknown> = {}) => ({
+  id: 'n1',
+  from: '@alice',
+  key: '@alice:rpc.req.1.tally@alice',
+  keyParts: { name: 'rpc.req.1', namespace: 'tally', sharedWith: '@alice', sharedBy: '@alice', isPublic: false, isCached: false },
+  value: 'ping',
+  epochMillis: 1,
+  operation: 'update',
+  ...over,
+});
 
+describe('subscribe', () => {
   it('a failed subscribe surfaces its code as an AtError', async () => {
     const client = await AtClient.create(opts);
     fake.session.subscribe.mockReturnValueOnce({ code: 'closed', message: 'the session is closed' } as never);
@@ -268,7 +273,7 @@ describe('subscribe', () => {
     const client = await AtClient.create(opts);
     const events = client.subscribe()[Symbol.asyncIterator]();
     fake.listeners[0]!(payload());
-    fake.listeners[0]!(payload({ operation: 'delete', value: null, key: 'note.tally@bob' }));
+    fake.listeners[0]!(payload({ operation: 'delete', value: null, from: '@bob', ...noteFromBob }));
     expect(await events.next()).toEqual({
       done: false,
       value: {
@@ -281,7 +286,7 @@ describe('subscribe', () => {
     const second = await events.next();
     expect(second.value).toEqual({
       operation: 'delete',
-      from: '@alice',
+      from: '@bob',
       key: { key: 'note', namespace: 'tally', sharedBy: '@bob' },
     });
     expect('value' in second.value).toBe(false);
@@ -290,7 +295,7 @@ describe('subscribe', () => {
   it('carries the sending atSign from the bridge', async () => {
     const client = await AtClient.create(opts);
     const events = client.subscribe()[Symbol.asyncIterator]();
-    fake.listeners[0]!(payload({ from: '@bob', key: 'note.tally@bob' }));
+    fake.listeners[0]!(payload({ from: '@bob', ...noteFromBob }));
     expect((await events.next()).value.from).toBe('@bob');
   });
 
@@ -364,7 +369,7 @@ describe('subscribe errors', () => {
     const events = client.subscribe()[Symbol.asyncIterator]();
     fake.errorSinks[0]!({ code: 'internal', message: 'internal error' });
     await expect(events.next()).rejects.toMatchObject({ name: 'AtError', code: 'internal' });
-    fake.listeners[0]!({ id: 'n', from: '@a', key: 'k.tally@a', value: 'v', epochMillis: 1, operation: 'update' });
+    fake.listeners[0]!(payload());
     expect((await events.next()).done).toBe(false);
   });
 
@@ -406,7 +411,64 @@ describe('status', () => {
     const client = await AtClient.create(opts);
     await client.close();
     expect(() => client.onStatus(() => {})).toThrow(expect.objectContaining({ code: 'closed' }));
+    expect(() => client.onStatus(null as never)).toThrow(expect.objectContaining({ code: 'closed' }));
     expect(fake.session.onStatus).not.toHaveBeenCalled();
+  });
+
+  it('onStatus rejects non-function listeners before touching the bridge', async () => {
+    const client = await AtClient.create(opts);
+    expect(() => client.onStatus(null as never)).toThrow(expect.objectContaining({ code: 'internal' }));
+    expect(fake.session.onStatus).not.toHaveBeenCalled();
+  });
+
+  it('create(null) rejects with bad_key', async () => {
+    expect((await rejection(AtClient.create(null as never))).code).toBe('bad_key');
+  });
+
+  it('session async methods reject with closed after close()', async () => {
+    const client = await AtClient.create(opts);
+    await client.close();
+    expect((await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'))).code).toBe('closed');
+    expect((await rejection(client.otp())).code).toBe('closed');
+    expect((await rejection(client.pendingEnrollments())).code).toBe('closed');
+    expect((await rejection(client.approve('id'))).code).toBe('closed');
+    expect((await rejection(client.deny('id'))).code).toBe('closed');
+  });
+
+  it('subscribe lowercases namespace in the default regex', async () => {
+    const client = await AtClient.create({ ...opts, namespace: 'Tally' });
+    client.subscribe();
+    expect(fake.session.subscribe).toHaveBeenCalledWith(
+      '\\.tally@',
+      expect.any(Function),
+      expect.any(Function),
+    );
+  });
+
+  it('subscribe turns notifications with malformed key parts into bad_key errors without crashing the listener', async () => {
+    const client = await AtClient.create(opts);
+    const iter = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!({ ...payload(), keyParts: undefined });
+    await expect(iter.next()).rejects.toMatchObject({ code: 'bad_key' });
+    fake.listeners[0]!(payload({ from: '@bob', value: 'v', ...noteFromBob }));
+    expect((await iter.next()).value).toMatchObject({ from: '@bob', key: { key: 'note', namespace: 'tally', sharedBy: '@bob' }, value: 'v' });
+  });
+
+  it("an event's key is built from the notification's key parts and its sending atSign", async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    const parts = (over: Record<string, unknown>) => ({
+      name: 'note', namespace: 'tally', sharedWith: null, sharedBy: '@ignored', isPublic: false, isCached: false, ...over,
+    });
+    const keyOf = async (keyParts: Record<string, unknown>) => {
+      fake.listeners[0]!(payload({ from: '@bob', keyParts }));
+      return (await events.next()).value.key;
+    };
+    expect(await keyOf(parts({ sharedWith: '@alice', isPublic: true, isCached: true }))).toEqual({
+      key: 'note', namespace: 'tally', sharedWith: '@alice', sharedBy: '@bob', public: true, cached: true,
+    });
+    expect(await keyOf(parts({}))).toEqual({ key: 'note', namespace: 'tally', sharedBy: '@bob' });
+    expect(await keyOf(parts({ namespace: null }))).toEqual({ key: 'note', noNamespace: true, sharedBy: '@bob' });
   });
 
   it('has no retry', async () => {

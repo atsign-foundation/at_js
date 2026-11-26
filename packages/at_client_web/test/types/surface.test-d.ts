@@ -6,6 +6,13 @@ import { AtClient } from '../../dist/index.js';
 declare const client: impl.AtClient;
 
 export const create: (opts: impl.AtClientOptions) => Promise<impl.AtClient> = AtClient.create;
+export const keysCreate: Promise<impl.AtClient> = AtClient.create({
+  atSign: '@alice',
+  namespace: 'tally',
+  keys: '{"@alice":{}}',
+});
+// @ts-expect-error a .atKeys document is required
+void AtClient.create({ atSign: '@alice', namespace: 'tally' });
 export const status: impl.ConnectionStatus = client.status;
 export const off: () => void = client.onStatus((next: impl.ConnectionStatus) => void next);
 
@@ -22,6 +29,7 @@ export const updated: Promise<impl.Item<{ n: number }>> = collection.update('id'
 export const shared: Promise<impl.Item<{ n: number }>> = collection.share('id', ['@b']);
 export const removed: Promise<void> = collection.remove('id');
 export const watched: AsyncIterable<impl.CollectionEvent<{ n: number }>> = collection.watch();
+export const ancestor: impl.Ancestor = { id: 'p1', subName: 'comments', owner: null };
 
 // @ts-expect-error data must be an object
 void client.collection<string>('x', { type: 't' });

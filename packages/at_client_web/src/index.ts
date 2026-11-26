@@ -26,7 +26,7 @@ export type {
 
 /** What `AtClient.create` takes to name the atSign, its keys and its scope. */
 export interface AtClientOptions {
-  /** The atSign to open, with its leading `@`. */
+  /** The atSign to open, such as `@alice`. */
   atSign: string;
   /** Required: it scopes every key this client reads and writes, and names the enrollment's app. */
   namespace?: string;
@@ -110,6 +110,9 @@ function requireSecureBrowser(): void {
 function bridgeOptions(opts: AtClientOptions): BridgeOptions {
   if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
     throw new AtError('AtClientOptions: must be an object', 'invalid_argument');
+  }
+  if (typeof opts.atSign !== 'string' || opts.atSign === '') {
+    throw new AtError('AtClientOptions.atSign: must be a non-empty string', 'invalid_argument');
   }
   if (typeof opts.namespace !== 'string' || opts.namespace === '') {
     throw new AtError('AtClientOptions.namespace: must be a non-empty string', 'invalid_argument');

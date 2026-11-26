@@ -76,3 +76,9 @@ Feature: A browser opens an atSign session only where it safely can
     When create is called with the namespace Tally and the client sends a notification
     Then the bridge was opened with Tally
     And the notification key is under the namespace tally
+
+  Scenario: create lowercases the session atSign for the client but not for the bridge
+    Given a secure page
+    When create is called with the atSign @Alice and the client sends a notification
+    Then the bridge was opened with @Alice
+    And the notification key is under @alice

@@ -98,8 +98,11 @@ export interface AtEvent {
    * is the verified sender.
    */
   key: AtKey;
-  /** The new value; absent when the notification carries none. */
-  value?: string | Uint8Array;
+  /**
+   * The new value; absent when the notification carries none. It is a string:
+   * these are the values the pinned bridge emits.
+   */
+  value?: string;
 }
 
 /** An enrollment request awaiting `approve` or `deny`. */

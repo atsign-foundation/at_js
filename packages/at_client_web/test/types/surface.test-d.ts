@@ -14,6 +14,8 @@ export const keysCreate: Promise<impl.AtClient> = AtClient.create({
 });
 // @ts-expect-error a .atKeys document is required
 void AtClient.create({ atSign: '@alice', namespace: 'tally' });
+// @ts-expect-error atSign must start with @
+void AtClient.create({ atSign: 'alice', namespace: 'tally', keys: '{}' });
 export const status: impl.ConnectionStatus = client.status;
 export const off: () => void = client.onStatus((next: impl.ConnectionStatus) => void next);
 

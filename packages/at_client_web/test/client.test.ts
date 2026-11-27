@@ -455,6 +455,42 @@ describe('subscribe', () => {
     expect((await events.next()).value.from).toBe('@bob');
   });
 
+  it('subscribe takes the key owner from the verified sender', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!(
+      payload({
+        from: '@bobsmith',
+        key: '@alice:k.tally@bob.smith',
+        keyParts: { name: 'k', namespace: 'tally', sharedWith: '@alice', sharedBy: '@bob.smith', isPublic: false, isCached: false },
+      }),
+    );
+    const event = (await events.next()).value;
+    expect(event.key.sharedBy).toBe('@bobsmith');
+    expect(event.from).toBe('@bobsmith');
+  });
+
+  it('subscribe skips a notification with no verified sender', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    const withoutFrom = {
+      id: 'n0',
+      key: 'k.tally@bob',
+      value: null,
+      epochMillis: 1,
+      operation: 'update',
+    };
+    fake.listeners[0]!(withoutFrom);
+    fake.listeners[0]!(payload({ from: '' }));
+    fake.listeners[0]!(payload({ from: 'bob' }));
+    fake.listeners[0]!(payload({ from: 5 }));
+    fake.listeners[0]!(payload({ from: '@bob', ...noteFromBob }));
+    expect((await events.next()).value).toMatchObject({
+      from: '@bob',
+      key: { key: 'note', namespace: 'tally', sharedBy: '@bob' },
+    });
+  });
+
   it('a subscription that buffers past the cap unsubscribes and rejects with overflow', async () => {
     const client = await AtClient.create(opts);
     const events = client.subscribe()[Symbol.asyncIterator]();

@@ -88,9 +88,15 @@ export interface NotifyKey {
 export interface AtEvent {
   /** What happened to the key. */
   operation: 'update' | 'delete';
-  /** The atSign that sent the notification, in `@name` form; it is the key's owner. */
+  /**
+   * The verified sender, in `@name` form; the authority for the key's owner.
+   * It is set from the authenticated sender, not from the key text.
+   */
   from: string;
-  /** The key that changed. */
+  /**
+   * The key that changed, built from the notification's key parts; its owner
+   * is the verified sender.
+   */
   key: AtKey;
   /** The new value; absent when the notification carries none. */
   value?: string | Uint8Array;
@@ -285,7 +291,8 @@ export class AtClient {
         regex ?? `\\.${this.namespace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@`,
         (notification) => {
           try {
-            queue.push(this.event(notification));
+            const event = this.event(notification);
+            if (event !== undefined) queue.push(event);
           } catch (error) {
             queue.fail(toAtError(error));
           }
@@ -343,7 +350,9 @@ export class AtClient {
     await bridged(() => this.session.close());
   }
 
-  private event(notification: BridgeNotification): AtEvent {
+  private event(notification: BridgeNotification): AtEvent | undefined {
+    const from = notification.from;
+    if (typeof from !== 'string' || from.length <= 1 || !from.startsWith('@')) return undefined;
     const event: AtEvent = {
       operation: notification.operation,
       from: notification.from,

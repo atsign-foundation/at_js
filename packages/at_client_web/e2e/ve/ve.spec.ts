@@ -20,7 +20,7 @@ import { expect, installNetworkGuard, test, type NetworkGuard } from '../guard.j
 import { vePolicy } from '../guard-policy.js';
 import { scanForSecrets } from '../redact.mjs';
 import { VE_HOST, VE_ROOT_PORT } from './env.mjs';
-import { defaultKeysDir, keysFileName, plainKeysDocument } from './mint.mjs';
+import { defaultKeysDir, keysFileName } from './mint.mjs';
 import { warm } from './prenav.js';
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -164,7 +164,7 @@ function describeRun(index: number): void {
       await page.setInputFiles('#keys', {
         name: 'keys.atKeys',
         mimeType: 'application/json',
-        buffer: Buffer.from(plainKeysDocument(readFileSync(keysPath(atSign), 'utf8'))),
+        buffer: readFileSync(keysPath(atSign)),
       });
       await page.waitForFunction(() => (window as any).live?.keysLoaded === true);
       return page;

@@ -11,7 +11,7 @@
     {
       "name": "at_client_web vitest",
       "run": "npm ci && npm test -w @atsign/at_client_web",
-      "mutant_run": "npm ci && npm test -w @atsign/at_client_web -- test/manifest.test.ts test/client.test.ts test/key.test.ts"
+      "mutant_run": "npm ci && npm test -w @atsign/at_client_web -- test/manifest.test.ts test/client.test.ts test/key.test.ts test/keys-file.test.ts"
     },
     {
       "name": "scenarios have proving tests",

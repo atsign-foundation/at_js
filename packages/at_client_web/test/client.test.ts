@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AtClient, AtError, type NotifyKey } from '../src/index.js';
 import { MAX_BUFFERED_EVENTS } from '../src/subscription.js';
+import { encryptedDocument, plainDocument } from './legacy-keys-helpers.js';
+import { randomBytes } from 'node:crypto';
 import { setBridgeLoader, type Bridge, type BridgeOptions, type BridgeSession } from '../src/loader.js';
 
 type Listener = (payload: unknown) => void;
@@ -99,6 +101,59 @@ describe('create', () => {
   it('passes the atSign, namespace and keys to the bridge', async () => {
     await AtClient.create(opts);
     expect(bridge.create).toHaveBeenCalledWith({ atSign: '@alice', namespace: 'tally', keys });
+  });
+
+  it('a registrar .atKeys file with self-encrypted fields hands the bridge the decrypted document', async () => {
+    const key = randomBytes(32);
+    const plain = plainDocument(key);
+    await AtClient.create({ ...opts, keys: JSON.stringify(encryptedDocument(plain, key)) });
+    const sent = bridge.create.mock.calls[0]![0].keys;
+    expect(typeof sent).toBe('string');
+    expect(JSON.parse(sent as string)).toEqual(plain);
+  });
+
+  it('T7: an encrypted object document reaches the bridge decrypted, as a new object', async () => {
+    const key = randomBytes(32);
+    const plain = plainDocument(key);
+    const encrypted = encryptedDocument(plain, key);
+    await AtClient.create({ ...opts, keys: encrypted });
+    const sent = bridge.create.mock.calls[0]![0].keys;
+    expect(sent).toEqual(plain);
+    expect(sent).not.toBe(encrypted);
+  });
+
+  it('T7: a document that cannot be decrypted rejects bad_key without reaching the bridge', async () => {
+    const key = randomBytes(32);
+    const { selfEncryptionKey: _omitted, ...rest } = encryptedDocument(plainDocument(key), key);
+    expect((await rejection(AtClient.create({ ...opts, keys: rest }))).code).toBe('bad_key');
+    expect(bridge.create).not.toHaveBeenCalled();
+  });
+
+  it('a document encrypted under another key rejects bad_key with the message naming the field', async () => {
+    const plain = plainDocument(randomBytes(32));
+    const wrong = encryptedDocument(plain, randomBytes(32));
+    const error = await rejection(AtClient.create({ ...opts, keys: { ...wrong, selfEncryptionKey: randomBytes(32).toString('base64') } }));
+    expect(error.code).toBe('bad_key');
+    expect(error.message).toMatch(/^AtKeys: \w+ cannot be decrypted with the selfEncryptionKey$/);
+    expect(error.message).not.toBe('AtKeys: the keys document could not be read');
+    expect(bridge.create).not.toHaveBeenCalled();
+  });
+
+  it('a keys document whose getter throws rejects bad_key, not internal', async () => {
+    const keys = {
+      get aesPkamPrivateKey(): string {
+        throw new Error('secret-detail');
+      },
+    };
+    const error = await rejection(AtClient.create({ ...opts, keys }));
+    expect(error.code).toBe('bad_key');
+    expect(error.message).not.toContain('secret-detail');
+    expect(bridge.create).not.toHaveBeenCalled();
+  });
+
+  it('T7: an insecure page is refused before the keys are read', async () => {
+    browser({ isSecureContext: false });
+    expect((await rejection(AtClient.create({ ...opts, keys: { aesPkamPublicKey: 42 } }))).code).toBe('unsupported');
   });
 
   it('passes keys given as an object through', async () => {

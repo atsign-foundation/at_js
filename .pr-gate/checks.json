@@ -1,0 +1,21 @@
+{
+  "checks": [
+    {
+      "name": "at_client_web typecheck",
+      "run": "npm ci && npm run typecheck -w @atsign/at_client_web"
+    },
+    {
+      "name": "at_client_web lint",
+      "run": "npm ci && npm run lint -w @atsign/at_client_web"
+    },
+    {
+      "name": "at_client_web vitest",
+      "run": "npm ci && npm test -w @atsign/at_client_web",
+      "mutant_run": "npm ci && npm test -w @atsign/at_client_web -- test/manifest.test.ts test/client.test.ts test/key.test.ts"
+    },
+    {
+      "name": "scenarios have proving tests",
+      "run": "missing=\"$(features/check_scenarios.sh)\"; if [ -n \"$missing\" ]; then printf '%s\\n' \"$missing\"; exit 1; fi"
+    }
+  ]
+}

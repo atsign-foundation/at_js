@@ -82,6 +82,13 @@ Feature: A browser opens an atSign session only where it safely can
     When create is called with passkey true, an rpId and an rpName
     Then the bridge is asked to open the session with exactly those values
 
+  Scenario: a passkey value other than true rejects invalid_argument before loading the bridge
+    Given a secure page
+    When create is called with passkey false, "yes" or 1
+    Then it rejects with AtError code invalid_argument
+    And the message says AtClientOptions.passkey must be true when given
+    And the Dart bundle has not been loaded
+
   Scenario: passkey true without rpId or rpName rejects invalid_argument naming the option
     Given a secure page
     When create is called with passkey true and no rpId or rpName

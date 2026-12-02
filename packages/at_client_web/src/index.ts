@@ -1,4 +1,5 @@
 import { AtError, toAtError, type AtErrorCode } from './error.js';
+import { readAtKeysDocument } from './keys-file.js';
 import { parseKey, toKeyText } from './key.js';
 import { openCollection, type Collection } from './collection.js';
 import {
@@ -52,9 +53,11 @@ export type AtClientOptions = AtClientSharedOptions &
   (
     | {
         /**
-         * The atSign's `.atKeys` document, as its JSON text or as an object. It
-         * must be the plain document: a keys file whose fields are encrypted
-         * with the atSign's self-encryption key is not readable in a browser.
+         * The atSign's `.atKeys` document, as its JSON text or as an object: the
+         * file a registrar issues as it is, or the plain document. The four key
+         * fields a registrar file holds encrypted under its own
+         * `selfEncryptionKey` are decrypted in the browser. Passphrase-protected
+         * files are not accepted (yet).
          */
         keys: string | Record<string, unknown>;
         /** Cannot be combined with a `.atKeys` document. */
@@ -151,6 +154,16 @@ async function bridged<T>(call: () => Promise<T>): Promise<T> {
     return await call();
   } catch (error) {
     throw toAtError(error);
+  }
+}
+
+/** The `.atKeys` document for [keys]; an `AtError` passes through, anything else becomes `bad_key`. */
+async function readKeys<T>(keys: T): Promise<T> {
+  try {
+    return await readAtKeysDocument(keys);
+  } catch (error) {
+    if (error instanceof AtError) throw error;
+    throw new AtError('AtKeys: the keys document could not be read', 'bad_key');
   }
 }
 
@@ -255,6 +268,7 @@ export class AtClient {
   static async create(opts: AtClientOptions): Promise<AtClient> {
     requireSecureBrowser();
     const options = bridgeOptions(opts);
+    if (options.keys !== undefined) options.keys = await readKeys(options.keys);
     const session = await bridged(async () => (await loadBridge()).create(options));
     return new AtClient(session, options.namespace.toLowerCase(), options.atSign.toLowerCase());
   }

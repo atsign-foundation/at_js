@@ -46,9 +46,8 @@ AT_VE_CERTS_DIR=<certs dir> AT_VE_KEYS_DIR=$TMPDIR/ve-keys node e2e/ve/probe.mjs
 
 `ve.spec.ts` (V1-V8, `npm run e2e:ve`, project `ve`) runs against the same
 VE. `global-setup.ts` starts it and `global-teardown.ts` takes it down; both do
-nothing unless `AT_VE=1`. The suite decrypts the legacy self-encrypted fields of
-the demo keys before the page sees them, because the bridge takes the plain
-document rather than one it has to self-decrypt.
+nothing unless `AT_VE=1`. The suite sends the demo keys files to the page as
+minted; `AtClient.create` decrypts their legacy self-encrypted fields itself.
 
 ```bash
 npm run build

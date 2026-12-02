@@ -130,7 +130,7 @@ Every call rejects with an `AtError`. Branch on `error.code`, never on the messa
 | `enrollment_conveyance_failed` | Approval or denial succeeded on the atServer, but delivering the response failed |
 | `closed` | The client is closed; the message is `the session is closed` |
 | `unsupported` | Not a browser, not a secure context, or a pairing call without `__manage` |
-| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document; notify key text the bridge refuses (no recipient, a mismatched owner, malformed key or namespace); also a `subscribe` notification whose key is malformed (rejects one `next()`; the stream carries on) |
+| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document, including a registrar file whose self-encrypted key fields cannot be decrypted (no `selfEncryptionKey`, one that is not a base64 string or not 16 or 32 bytes, or a field that does not decrypt to a key; the message names the field, never key text); notify key text the bridge refuses (no recipient, a mismatched owner, malformed key or namespace); also a `subscribe` notification whose key is malformed (rejects one `next()`; the stream carries on) |
 | `invalid_argument` | A caller mistake: a malformed argument, `create`'s options being `null` or not an object, a missing or invalid `namespace`, missing or mistyped `keys` (unless `passkey` is `true`), `passkey: true` without `rpId`/`rpName` or together with `keys`, an invalid regex or `address.owner`, a malformed `notify` key (`NotifyKey.<field>`, including a `sharedBy` other than the session atSign or a `public`/`cached` flag), or `data`/`opts` that are not plain objects. The message names the parameter or field, never its value |
 | `overflow` | A subscription buffered more than 4096 events; it ended and its buffer was discarded |
 | `internal` | Anything else, including a bundle that failed to load |
@@ -156,7 +156,7 @@ Every call rejects with an `AtError`. Branch on `error.code`, never on the messa
 
 ## Limits in this alpha
 
-- Keys come from a `.atKeys` document: the plaintext JSON, or the flat shape of the key fields. Documents whose key fields are self-encrypted are not decrypted in the browser.
+- Keys come from a `.atKeys` document: the file a registrar issues, or the plain JSON. `create` decrypts a registrar file's four self-encrypted key fields in the browser with WebCrypto, under the `selfEncryptionKey` beside them (16 or 32 bytes; a 24-byte key is rejected, as Chrome has no AES-192). Passphrase-protected `.atKeys` files are not supported yet.
 - The connection status is classified when the connection changes state; a browser online/offline event alone does not emit one.
 - No onboarding or enrollment of new browsers; passkey sign-in is only the `passkey` option of `create`.
 - Browser only; there is no Node runtime.

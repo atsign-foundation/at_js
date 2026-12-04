@@ -106,27 +106,31 @@ function requireSecureBrowser(): void {
   }
 }
 
+/** [value] when it is a non-empty string; throws `invalid_argument` with [message] otherwise. */
+function requireString(value: unknown, message: string): string {
+  if (typeof value !== 'string' || value === '') throw new AtError(message, 'invalid_argument');
+  return value;
+}
+
 /** The bridge's options for [opts]. */
 function bridgeOptions(opts: AtClientOptions): BridgeOptions {
   if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
     throw new AtError('AtClientOptions: must be an object', 'invalid_argument');
   }
-  if (typeof opts.atSign !== 'string' || opts.atSign === '') {
-    throw new AtError('AtClientOptions.atSign: must be a non-empty string', 'invalid_argument');
+  for (const field of ['passkey', 'rpId', 'rpName'] as const) {
+    if (field in opts) throw new AtError('passkey sign-in is not supported in v1', 'invalid_argument');
   }
-  if (typeof opts.namespace !== 'string' || opts.namespace === '') {
-    throw new AtError('AtClientOptions.namespace: must be a non-empty string', 'invalid_argument');
-  }
+  const atSign = requireString(opts.atSign, 'AtClientOptions.atSign: must be a non-empty string');
+  const namespace = requireString(
+    opts.namespace,
+    'AtClientOptions.namespace: must be a non-empty string',
+  );
   const { keys } = opts;
   const keysShapeOk = typeof keys === 'string' || (typeof keys === 'object' && keys !== null && !Array.isArray(keys));
   if (!keysShapeOk) {
     throw new AtError('AtClientOptions.keys: must be an .atKeys JSON object or its text', 'invalid_argument');
   }
-  const options: BridgeOptions = {
-    atSign: opts.atSign,
-    namespace: opts.namespace,
-    keys: opts.keys,
-  };
+  const options: BridgeOptions = { atSign, namespace, keys };
   if (opts.rootDomain !== undefined) options.rootDomain = opts.rootDomain;
   return options;
 }

@@ -156,6 +156,15 @@ describe('create', () => {
     expect(loader).not.toHaveBeenCalled();
   });
 
+  it('passkey sign-in options reject invalid_argument before loading the bridge', async () => {
+    for (const extra of [{ passkey: true }, { rpId: 'example.com' }, { rpName: 'Tally' }, { passkey: true, rpId: 'example.com', rpName: 'Tally' }]) {
+      const error = await rejection(AtClient.create({ ...opts, ...extra } as never));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toBe('passkey sign-in is not supported in v1');
+    }
+    expect(loader).not.toHaveBeenCalled();
+  });
+
   it('a non-secure context rejects unsupported', async () => {
     browser({ isSecureContext: false });
     expect((await rejection(AtClient.create(opts))).code).toBe('unsupported');

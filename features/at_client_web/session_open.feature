@@ -42,6 +42,13 @@ Feature: A browser opens an atSign session only where it safely can
     And the message names AtClientOptions.keys
     And the Dart bundle has not been loaded
 
+  Scenario: passkey sign-in options reject invalid_argument before loading the bridge
+    Given a secure page
+    When create is called with passkey, rpId or rpName
+    Then it rejects with AtError code invalid_argument
+    And the message says passkey sign-in is not supported in v1
+    And the Dart bundle has not been loaded
+
   Scenario: a non-secure context rejects unsupported
     Given a page that is not a secure context
     When create is called

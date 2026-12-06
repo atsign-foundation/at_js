@@ -33,18 +33,24 @@ await client.close();
 
 | Option | Meaning |
 |---|---|
-| `atSign` | The atSign the keys belong to |
+| `atSign` | The atSign the keys belong to. Must start with `@`, with no whitespace or `:`; passed to the bridge unchanged, not normalised by JS |
 | `namespace` | Required. The one grant name: it scopes every key and is the namespace the session asks the atServer for. The client lowercases it for its own keys and subscriptions; the session is asked for it as given |
 | `keys` | Required. The `.atKeys` document |
 | `rootDomain` | Optional `host[:port]` of the root server. Passed through unchanged; default `root.atsign.org` |
 
 Send another atSign a notification with `client.notify({ key: 'greeting', sharedWith: '@bob' }, 'hi')`.
 
-`notify` sends the key as atKey text — `[@recipient:]name[.namespace]@owner` — built from the `AtKey` and the session's namespace and atSign. The namespace is the key's own, or the session's unless `noNamespace` is set; `sharedBy` defaults to the session's atSign. `public: true` and `cached: true` keys cannot be sent: `notify` rejects them locally with `invalid_argument` naming the flag.
+`notify` takes a `NotifyKey` and sends it as atKey text — `[@recipient:]name[.namespace]@owner` — built from the session's namespace and atSign. `sharedWith` is required; the namespace is the key's own, or the session's unless `noNamespace` is set; the owner is always the session's atSign. A malformed field, a `sharedBy` that is not the session atSign, or a `public` or `cached` flag rejects locally with `invalid_argument` naming `NotifyKey.<field>`. `AtKey` stays the type `subscribe` events carry.
 
-`subscribe(regex?)` registers when called, buffers up to 4096 events, and ends when you leave the loop or call `close()`. On overflow the subscription ends, buffered events are discarded, and `next()` rejects with `AtError('overflow')`; subscribe again to resume. Events and stream errors arrive from `next()` in arrival order, so an error can follow or precede buffered events; each rejects one `next()` and the stream carries on. A notification whose key is malformed rejects one `next()` with `bad_key` the same way. The `key` of each event has its atSign and namespace in lowercase. Without `regex` it matches the client's namespace.
+`subscribe(regex?)` registers when called, buffers up to 4096 events, and ends when you leave the loop or call `close()`. On overflow the subscription ends, buffered events are discarded, and `next()` rejects with `AtError('overflow')`; subscribe again to resume. Events and stream errors arrive from `next()` in arrival order, so an error can follow or precede buffered events; each rejects one `next()` and the stream carries on. A notification whose key is malformed rejects one `next()` with `bad_key` the same way. Each event's key owner (`sharedBy`) is the verified sender (`event.from`), not the owner spelled in the key text; a notification whose `from` is not an `@atSign` is skipped. An event's `value`, when present, is a string. The `key` of each event has its atSign and namespace in lowercase. Without `regex` it matches the client's namespace.
 
 **Notifications sent while the tab is closed or reloading are never delivered.** A session only receives what is sent while it is connected.
+
+## Closing
+
+| Call | Resolves |
+|---|---|
+| `close()` | nothing. Ends every open iterator and closes the bridge session once; every call — concurrent or later, success or failure — returns the same promise, so a close that failed keeps rejecting instead of reporting success |
 
 ## Collections
 
@@ -73,7 +79,7 @@ for await (const event of tasks.watch()) {
 | `list()` / `query(where)` | `{ items, unreadable }`; items that cannot be read are listed in `unreadable` instead of failing the call |
 | `update(idOrAddress, data)` / `share(idOrAddress, atSigns)` | the updated `Item<T>` |
 | `remove(idOrAddress, opts?)` | nothing |
-| `watch()` | an `AsyncIterable<CollectionEvent<T>>`; the `updated` event carries the type, id and owner only, so `get` the item to read it |
+| `watch()` | an `AsyncIterable<CollectionEvent<T>>`. Each event's `type` is one of `updated`, `deleted`, `readReceipt`, `subItemUpdated`, `subItemDeleted` or `unknown` — the kinds the pinned bridge emits; an event of any other kind arrives as `unknown` with its fields kept. The `updated` event carries the type, id and owner only, so `get` the item to read it |
 
 Item `data` is a plain object with no prototype. Items expire 7 days after creation unless the `expiration` option (milliseconds) says otherwise.
 
@@ -103,7 +109,7 @@ Every call rejects with an `AtError`. Branch on `error.code`, never on the messa
 |---|---|
 | `pkam_refused` | The atServer refused this enrollment's login |
 | `offline` | The client did not come online, or a `notify` could not reach the atServer |
-| `timeout` | A transport or atServer wait expired |
+| `timeout` | A transport or atServer wait expired; also the bridge bundle not downloading and installing within 60 s. On that expiry the script is removed and the next `create` loads the bundle again |
 | `notify_failed` | `notify` did not send the notification: its recipient was unreachable, its key was refused, or the atServer rejected it |
 | `onboarding_incomplete` | The enrollment started but did not finish |
 | `enrollment_denied` | The enrollment was denied, or an `approve`/`deny` id was unknown |
@@ -112,7 +118,7 @@ Every call rejects with an `AtError`. Branch on `error.code`, never on the messa
 | `closed` | The client is closed; the message is `the session is closed` |
 | `unsupported` | Not a browser, not a secure context, or a pairing call without `__manage` |
 | `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document; notify key text the bridge refuses (no recipient, a mismatched owner, malformed key or namespace); also a `subscribe` notification without usable key parts (rejects one `next()`; the stream carries on) |
-| `invalid_argument` | A caller mistake: a malformed argument, `create`'s options being `null` or not an object, a missing or invalid `namespace`, missing or mistyped `keys`, an invalid regex or `address.owner`, `notify` on a `public` or `cached` key, or `data`/`opts` that are not plain objects. The message names the parameter or field, never its value |
+| `invalid_argument` | A caller mistake: a malformed argument, `create`'s options being `null` or not an object, a missing or invalid `namespace`, missing or mistyped `keys`, an invalid regex or `address.owner`, a malformed `notify` key (`NotifyKey.<field>`, including a `sharedBy` other than the session atSign or a `public`/`cached` flag), or `data`/`opts` that are not plain objects. The message names the parameter or field, never its value |
 | `overflow` | A subscription buffered more than 4096 events; it ended and its buffer was discarded |
 | `internal` | Anything else, including a bundle that failed to load |
 | `COLLECTION_*` | Collection failures: `INVALID_ARGUMENT`, `ITEM_NOT_FOUND`, `ITEM_NOT_OWNER`, `ITEM_ALREADY_EXISTS`, `ITEM_HAS_SUB_ITEMS`, `ITEM_UNREADABLE`, `ITEM_TOO_DEEP`, `TYPE_MISMATCH`, `ITEM_WRONG_TYPE`, `PARTIAL_FAILURE`, `FAILED` |
@@ -152,7 +158,7 @@ npm run docs:api   # writes docs/api/
 
 ## Development
 
-The package ships a dart2js bundle (the bridge) built from [`packages/at_client_wasm`](https://github.com/atsign-foundation/at_client_sdk/tree/trunk/packages/at_client_wasm) in `atsign-foundation/at_client_sdk`. This repository pins one released bridge in `bridge.ref` (a release tag and the bundle's sha256); the bundle is not committed.
+The package ships a dart2js bundle (the bridge) built from [`packages/at_client_wasm`](https://github.com/atsign-foundation/at_client_sdk/tree/trunk/packages/at_client_wasm) in `atsign-foundation/at_client_sdk`. This repository pins one released bridge in `bridge.ref` (a release tag and the bundle's sha256); the bundle is not committed. The copy step strips the bundle's trailing `sourceMappingURL` comment because the release ships no map and the file is renamed to `at_client.js`.
 
 ```sh
 npm ci                 # from the repository root; the package is an npm workspace

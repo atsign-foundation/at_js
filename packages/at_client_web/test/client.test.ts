@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AtClient, AtError, type AtKey } from '../src/index.js';
+import { AtClient, AtError, type NotifyKey } from '../src/index.js';
 import { MAX_BUFFERED_EVENTS } from '../src/subscription.js';
 import { setBridgeLoader, type Bridge, type BridgeOptions, type BridgeSession } from '../src/loader.js';
 
@@ -66,7 +66,7 @@ function browser(overrides: { isSecureContext?: boolean } = {}) {
 }
 
 const keys = '{"@alice":{}}';
-const opts = { atSign: '@alice', namespace: 'tally', keys };
+const opts = { atSign: '@alice' as const, namespace: 'tally', keys };
 
 let fake: ReturnType<typeof fakeSession>;
 let bridge: ReturnType<typeof fakeBridge>;
@@ -137,6 +137,15 @@ describe('create', () => {
       const error = await rejection(AtClient.create({ ...opts, atSign: bad } as never));
       expect(error.code).toBe('invalid_argument');
       expect(error.message).toBe('AtClientOptions.atSign: must be a non-empty string');
+    }
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('create with an atSign that does not start with @ rejects invalid_argument before loading the bridge', async () => {
+    for (const bad of ['alice', '@', '@al ice', '@a:b', ' @alice']) {
+      const error = await rejection(AtClient.create({ ...opts, atSign: bad } as never));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toMatch(/^AtClientOptions\.atSign/);
     }
     expect(loader).not.toHaveBeenCalled();
   });
@@ -277,16 +286,28 @@ describe('error mapping', () => {
 describe('session calls', () => {
   it('notify sends the key as atKey text with the session namespace and atSign', async () => {
     const client = await AtClient.create(opts);
-    expect(await client.notify({ key: 'rpc.req.1', sharedWith: '@alice' }, 'ping')).toBe(true);
-    expect(fake.session.notify).toHaveBeenCalledWith('@alice:rpc.req.1.tally@alice', 'ping');
+    expect(await client.notify({ key: 'k', sharedWith: '@bob' }, 'ping')).toBe(true);
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'ping');
     fake.session.notify.mockResolvedValueOnce(false);
-    expect(await client.notify({ key: 'x', sharedWith: '@alice' }, 'ping')).toBe(false);
+    expect(await client.notify({ key: 'x', sharedWith: '@bob' }, 'ping')).toBe(false);
   });
 
-  it('notify keeps an explicit namespace and owner', async () => {
+  it('notify with a sharedBy other than the session atSign rejects invalid_argument and sends nothing', async () => {
     const client = await AtClient.create(opts);
-    await client.notify({ key: 'k', namespace: 'Other', sharedWith: '@bob', sharedBy: '@carol' }, 'v');
-    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.other@carol', 'v');
+    const error = await rejection(
+      client.notify({ key: 'k', namespace: 'Other', sharedWith: '@bob', sharedBy: '@carol' } as never, 'v'),
+    );
+    expect(error.code).toBe('invalid_argument');
+    expect(error.message).toContain('NotifyKey.sharedBy');
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it('notify without sharedWith rejects invalid_argument naming NotifyKey.sharedWith and sends nothing', async () => {
+    const client = await AtClient.create(opts);
+    const error = await rejection(client.notify({ key: 'k' } as never, 'v'));
+    expect(error.code).toBe('invalid_argument');
+    expect(error.message).toContain('NotifyKey.sharedWith');
+    expect(fake.session.notify).not.toHaveBeenCalled();
   });
 
   it('notify with noNamespace sends the key with no namespace', async () => {
@@ -300,9 +321,9 @@ describe('session calls', () => {
 
   it('notify with a public or cached key rejects invalid_argument naming the flag and sends nothing', async () => {
     const client = await AtClient.create(opts);
-    const cases: Array<[AtKey, string]> = [
-      [{ key: 'k', sharedWith: '@bob', public: true }, 'AtKey.public'],
-      [{ key: 'k', sharedWith: '@bob', cached: true }, 'AtKey.cached'],
+    const cases: Array<[NotifyKey, string]> = [
+      [{ key: 'k', sharedWith: '@bob', public: true } as never, 'NotifyKey.public'],
+      [{ key: 'k', sharedWith: '@bob', cached: true } as never, 'NotifyKey.cached'],
     ];
     for (const [key, field] of cases) {
       const error = await rejection(client.notify(key, 'v'));
@@ -314,15 +335,13 @@ describe('session calls', () => {
 
   it('notify with an empty or non-string key part rejects invalid_argument naming the field and sends nothing', async () => {
     const client = await AtClient.create(opts);
-    const cases: Array<[AtKey, string]> = [
-      [{ key: '' }, 'AtKey.key'],
-      [{ key: 5 } as never, 'AtKey.key'],
-      [{ key: 'k', sharedWith: '' }, 'AtKey.sharedWith'],
-      [{ key: 'k', sharedWith: 5 } as never, 'AtKey.sharedWith'],
-      [{ key: 'k', sharedBy: '' }, 'AtKey.sharedBy'],
-      [{ key: 'k', sharedBy: 5 } as never, 'AtKey.sharedBy'],
-      [{ key: 'k', namespace: '' }, 'AtKey.namespace'],
-      [{ key: 'k', namespace: 5 } as never, 'AtKey.namespace'],
+    const cases: Array<[NotifyKey, string]> = [
+      [{ key: '', sharedWith: '@bob' }, 'NotifyKey.key'],
+      [{ key: 5, sharedWith: '@bob' } as never, 'NotifyKey.key'],
+      [{ key: 'k', sharedWith: '' } as never, 'NotifyKey.sharedWith'],
+      [{ key: 'k', sharedWith: 5 } as never, 'NotifyKey.sharedWith'],
+      [{ key: 'k', sharedWith: '@bob', namespace: '' }, 'NotifyKey.namespace'],
+      [{ key: 'k', sharedWith: '@bob', namespace: 5 } as never, 'NotifyKey.namespace'],
     ];
     for (const [key, field] of cases) {
       const error = await rejection(client.notify(key, 'v'));
@@ -332,12 +351,12 @@ describe('session calls', () => {
     expect(fake.session.notify).not.toHaveBeenCalled();
   });
 
-  it('notify with a key that is not a plain object rejects invalid_argument naming AtKey and sends nothing', async () => {
+  it('notify with a key that is not a plain object rejects invalid_argument naming NotifyKey and sends nothing', async () => {
     const client = await AtClient.create(opts);
     for (const key of [null, undefined, 'k', 5, true, []]) {
       const error = await rejection(client.notify(key as never, 'v'));
       expect(error.code).toBe('invalid_argument');
-      expect(error.message).toBe('AtKey: must be an object');
+      expect(error.message).toBe('NotifyKey: must be an object');
     }
     expect(fake.session.notify).not.toHaveBeenCalled();
   });
@@ -436,6 +455,42 @@ describe('subscribe', () => {
     expect((await events.next()).value.from).toBe('@bob');
   });
 
+  it('subscribe takes the key owner from the verified sender', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!(
+      payload({
+        from: '@bobsmith',
+        key: '@alice:k.tally@bob.smith',
+        keyParts: { name: 'k', namespace: 'tally', sharedWith: '@alice', sharedBy: '@bob.smith', isPublic: false, isCached: false },
+      }),
+    );
+    const event = (await events.next()).value;
+    expect(event.key.sharedBy).toBe('@bobsmith');
+    expect(event.from).toBe('@bobsmith');
+  });
+
+  it('subscribe skips a notification with no verified sender', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    const withoutFrom = {
+      id: 'n0',
+      key: 'k.tally@bob',
+      value: null,
+      epochMillis: 1,
+      operation: 'update',
+    };
+    fake.listeners[0]!(withoutFrom);
+    fake.listeners[0]!(payload({ from: '' }));
+    fake.listeners[0]!(payload({ from: 'bob' }));
+    fake.listeners[0]!(payload({ from: 5 }));
+    fake.listeners[0]!(payload({ from: '@bob', ...noteFromBob }));
+    expect((await events.next()).value).toMatchObject({
+      from: '@bob',
+      key: { key: 'note', namespace: 'tally', sharedBy: '@bob' },
+    });
+  });
+
   it('a subscription that buffers past the cap unsubscribes and rejects with overflow', async () => {
     const client = await AtClient.create(opts);
     const events = client.subscribe()[Symbol.asyncIterator]();
@@ -475,6 +530,61 @@ describe('subscribe', () => {
     await client.close();
     await client.close();
     expect(fake.session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed close rejects again on every retry and closes the bridge session once', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.close.mockRejectedValueOnce({ code: 'internal', message: 'internal error' });
+    expect((await rejection(client.close())).code).toBe('internal');
+    expect((await rejection(client.close())).code).toBe('internal');
+    expect(fake.session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('concurrent close calls share one bridge close', async () => {
+    const client = await AtClient.create(opts);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.session.close.mockImplementationOnce(async () => {
+      await gate;
+      return null;
+    });
+    const first = client.close();
+    const second = client.close();
+    expect(second).toBe(first);
+    expect(fake.session.close).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([first, second]);
+  });
+
+  it('close returns the same promise to every call and ends iterators once', async () => {
+    const client = await AtClient.create(opts);
+    const ends = [vi.fn(), vi.fn()];
+    fake.session.subscribe
+      .mockImplementationOnce(() => ends[0] as never)
+      .mockImplementationOnce(() => ends[1] as never);
+    const a = client.subscribe()[Symbol.asyncIterator]();
+    const b = client.subscribe('x')[Symbol.asyncIterator]();
+    const p = client.close();
+    expect(client.close()).toBe(p);
+    await p;
+    expect(ends[0]).toHaveBeenCalledTimes(1);
+    expect(ends[1]).toHaveBeenCalledTimes(1);
+    expect(await a.next()).toEqual({ done: true, value: undefined });
+    expect(await b.next()).toEqual({ done: true, value: undefined });
+    await client.close();
+    expect(ends[0]).toHaveBeenCalledTimes(1);
+    expect(ends[1]).toHaveBeenCalledTimes(1);
+    expect(fake.session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls after a failed close reject closed', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.close.mockRejectedValueOnce({ code: 'internal', message: 'internal error' });
+    expect((await rejection(client.close())).code).toBe('internal');
+    expect((await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'))).code).toBe('closed');
+    expect(fake.session.notify).not.toHaveBeenCalled();
   });
 
   it('subscribe after close throws closed without touching the bridge', async () => {
@@ -584,6 +694,11 @@ describe('status', () => {
     expect(bridge.create.mock.calls.at(-1)![0].atSign).toBe('@Alice');
     await client.notify({ key: 'k', sharedWith: '@bob' }, 'v');
     expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'v');
+  });
+
+  it('create passes a dotted or mixed-case atSign to the bridge unchanged', async () => {
+    await AtClient.create({ ...opts, atSign: '@Bob.Smith' });
+    expect(bridge.create.mock.calls.at(-1)![0].atSign).toBe('@Bob.Smith');
   });
 
   it('every closed rejection from the client says the session is closed', async () => {

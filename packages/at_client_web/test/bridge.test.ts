@@ -9,9 +9,11 @@ import {
   BRIDGE_SIGNER_WORKFLOW,
   BRIDGE_SOURCE_REF,
   attestationArgs,
+  checkGh,
   parseBridgeRef,
   resolveBundleSource,
   sha256Hex,
+  stripSourceMapComment,
   verifiedBundleSource,
   verifyDownload,
 } from '../scripts/bridge-lib.mjs';
@@ -130,6 +132,39 @@ describe('verifiedBundleSource', () => {
   });
 });
 
+describe('stripSourceMapComment', () => {
+  it('removes a trailing sourceMappingURL comment and leaves exactly one newline', () => {
+    expect(stripSourceMapComment('body\n//# sourceMappingURL=at_client_web.js.map\n')).toBe('body\n');
+  });
+
+  it('removes the comment when trailing blank lines follow it', () => {
+    expect(stripSourceMapComment('body\n//# sourceMappingURL=x.map\n\n')).toBe('body\n');
+  });
+
+  it('returns an empty string for a comment-only file', () => {
+    expect(stripSourceMapComment('//# sourceMappingURL=x.map\n')).toBe('');
+  });
+
+  it('normalises CRLF line endings after stripping the comment', () => {
+    expect(stripSourceMapComment('body\r\n//# sourceMappingURL=x.map\r\n')).toBe('body\n');
+  });
+
+  it('leaves text without the comment unchanged', () => {
+    expect(stripSourceMapComment('body\n')).toBe('body\n');
+    expect(stripSourceMapComment('body')).toBe('body');
+  });
+
+  it('leaves a sourceMappingURL line that is not the last line untouched', () => {
+    const text = '//# sourceMappingURL=at_client_web.js.map\nbody\n';
+    expect(stripSourceMapComment(text)).toBe(text);
+  });
+
+  it('leaves an ordinary line mentioning sourceMappingURL untouched', () => {
+    const text = '// the sourceMappingURL comment is stripped on copy\n';
+    expect(stripSourceMapComment(text)).toBe(text);
+  });
+});
+
 describe('copy-bundle script', () => {
   const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -169,6 +204,16 @@ describe('copy-bundle script', () => {
     expect(result.stderr).toContain('checksum mismatch');
     expect(existsSync(join(root, 'dist', 'dart', 'at_client.js'))).toBe(false);
   });
+
+  it('copy-bundle strips a trailing sourceMappingURL comment from the copied bundle', () => {
+    const source = 'bundle\n//# sourceMappingURL=at_client_web.js.map\n';
+    const root = pkg(source, source);
+    const result = run(root);
+    expect(result.status).toBe(0);
+    const copied = readFileSync(join(root, 'dist', 'dart', 'at_client.js'), 'utf8');
+    expect(copied).not.toContain('sourceMappingURL');
+    expect(copied).toBe('bundle\n');
+  });
 });
 
 describe('attestationArgs', () => {
@@ -187,5 +232,206 @@ describe('attestationArgs', () => {
       '--deny-self-hosted-runners',
     ]);
     expect(BRIDGE_SOURCE_REF).toBe('refs/heads/trunk');
+  });
+});
+
+type CommandResult = { status: number | null; stdout?: string; stderr?: string };
+type CommandRunner = (command: string, args: string[]) => CommandResult;
+
+/** The attestation help a gh new enough to verify our bundle prints. */
+const ATTESTATION_HELP = [
+  'Verify the build provenance of artifacts',
+  '',
+  'USAGE',
+  '  gh attestation verify [<file-path> | oci://<image-uri>] [--owner|--repo] [flags]',
+  '',
+  'FLAGS',
+  '  -R, --repo string',
+  '      --signer-workflow string   Workflow that signed the artifact',
+  '      --source-ref string        Source ref the workflow ran on',
+  '      --deny-self-hosted-runners Deny artifacts built on self-hosted runners',
+].join('\n');
+
+function ok(stdout = ''): CommandResult {
+  return { status: 0, stdout, stderr: '' };
+}
+
+function messageFrom(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  throw new Error('expected the call to throw');
+}
+
+/** A runner that answers the capability probes and records every gh call. */
+function capableRunner(calls: string[][], help = ATTESTATION_HELP): CommandRunner {
+  return (_command, args) => {
+    calls.push(args);
+    if (args[0] === '--version') return ok('gh version 2.49.0 (2025-01-06)\n');
+    if (args[0] === 'attestation' && args[1] === 'verify' && args[2] === '--help') return ok(help);
+    if (args[0] === 'attestation' && args[1] === 'verify') return ok('verified');
+    throw new Error(`unexpected gh call: ${args.join(' ')}`);
+  };
+}
+
+describe('checkGh', () => {
+  it('fetch-bridge names a missing gh and the minimum version', () => {
+    const calls: string[][] = [];
+    const run: CommandRunner = (_command, args) => {
+      calls.push(args);
+      throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    };
+    expect(messageFrom(() => checkGh(run))).toMatch(/install gh 2\.49\.0 or later/);
+    expect(calls).toEqual([['--version']]);
+    expect(calls.some((args) => args[0] === 'release')).toBe(false);
+  });
+
+  it('fetch-bridge names a gh without the attestation command', () => {
+    const calls: string[][] = [];
+    const run: CommandRunner = (_command, args) => {
+      calls.push(args);
+      if (args[0] === '--version') return ok('gh version 2.46.0 (2024-05-01)\n');
+      return { status: 1, stdout: '', stderr: 'unknown command "attestation" for "gh"\n' };
+    };
+    const message = messageFrom(() => checkGh(run));
+    expect(message).toMatch(/2\.46\.0/);
+    expect(message).toMatch(/attestation/);
+    expect(message).toMatch(/2\.49\.0 or later/);
+  });
+
+  it('fetch-bridge names attestation flags this gh lacks', () => {
+    const withoutDeny = ATTESTATION_HELP.replace(/^.*--deny-self-hosted-runners.*(?:\n|$)/m, '');
+    const withoutSourceRef = ATTESTATION_HELP.replace(/^.*--source-ref.*(?:\n|$)/m, '');
+    expect(messageFrom(() => checkGh(capableRunner([], withoutDeny)))).toContain('--deny-self-hosted-runners');
+    expect(messageFrom(() => checkGh(capableRunner([], withoutSourceRef)))).toContain('--source-ref');
+  });
+
+  it('returns the version of a gh that can attest', () => {
+    expect(checkGh(capableRunner([]))).toBe('2.49.0');
+  });
+});
+
+describe('fetchBridge', () => {
+  const bundle = 'bridge bundle\n';
+  const committedManifest = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'bridge-manifest.json'),
+  );
+
+  /** A package root pinning `bundle` and committing `manifest`. */
+  function root(manifest: Buffer = committedManifest): string {
+    const dir = tmp();
+    writeFileSync(join(dir, 'bridge.ref'), JSON.stringify({ tag, sha256: sha256Hex(Buffer.from(bundle)) }));
+    writeFileSync(join(dir, 'bridge-manifest.json'), manifest);
+    return dir;
+  }
+
+  /** A runner whose release downloads write `released` for the manifest and `bundle` otherwise. */
+  function release(calls: string[][], released: Buffer = committedManifest): CommandRunner {
+    return (_command, args) => {
+      calls.push(args);
+      if (args[0] === '--version') return ok('gh version 2.49.0 (2025-01-06)\n');
+      if (args[0] === 'attestation' && args[2] === '--help') return ok(ATTESTATION_HELP);
+      if (args[0] === 'release' && args[1] === 'download') {
+        const outDir = args[args.indexOf('-D') + 1] as string;
+        const asset = args[args.indexOf('-p') + 1] as string;
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, asset), asset === 'bridge-manifest.json' ? released : bundle);
+        return ok();
+      }
+      if (args[0] === 'attestation' && args[1] === 'verify') return ok('verified');
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    };
+  }
+
+  async function loadFetchBridge(): Promise<(options: { run: CommandRunner; root: string }) => string> {
+    const moduleUrl = new URL('../scripts/fetch-bridge.mjs', import.meta.url).href;
+    const module = await import(moduleUrl);
+    return module.fetchBridge as (options: { run: CommandRunner; root: string }) => string;
+  }
+
+  function verifiedFiles(calls: string[][]): string[] {
+    return calls
+      .filter((args) => args[0] === 'attestation' && args[1] === 'verify' && args[2] !== '--help')
+      .map((args) => String(args[2]));
+  }
+
+  it('fetch-bridge runs the attestation check with the pinned signer workflow', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const dir = root();
+    const calls: string[][] = [];
+    const run = release(calls);
+
+    const file = fetchBridge({ run, root: dir });
+
+    expect(file).toBe(join(dir, '.bridge', 'at_client_web.js'));
+    expect(readFileSync(file, 'utf8')).toBe(bundle);
+    const attest = calls.filter((args) => args[0] === 'attestation' && args[1] === 'verify' && args[2] === file);
+    expect(attest).toHaveLength(1);
+    const args = attest[0] as string[];
+    expect(args).toContain('atsign-foundation/at_client_sdk/.github/workflows/at_client_web_bridge_release.yaml');
+    expect(args).toContain('--source-ref');
+    expect(args[args.indexOf('--source-ref') + 1]).toBe('refs/heads/trunk');
+    expect(args).toContain('--deny-self-hosted-runners');
+  });
+
+  it('fetch-bridge keeps an existing bundle when gh cannot attest', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const dir = root();
+    mkdirSync(join(dir, '.bridge'), { recursive: true });
+    writeFileSync(join(dir, '.bridge', 'at_client_web.js'), 'existing bundle\n');
+    const calls: string[][] = [];
+    const run: CommandRunner = (_command, args) => {
+      calls.push(args);
+      if (args[0] === '--version') return ok('gh version 2.46.0 (2024-05-01)\n');
+      return { status: 1, stdout: '', stderr: 'unknown command "attestation" for "gh"\n' };
+    };
+
+    expect(() => fetchBridge({ run, root: dir })).toThrow();
+
+    expect(readFileSync(join(dir, '.bridge', 'at_client_web.js'), 'utf8')).toBe('existing bundle\n');
+    expect(calls.some((args) => args[0] === 'release')).toBe(false);
+  });
+
+  it('fetch-bridge keeps an existing bundle when the pin is malformed', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const dir = root();
+    writeFileSync(join(dir, 'bridge.ref'), 'not json');
+    mkdirSync(join(dir, '.bridge'), { recursive: true });
+    writeFileSync(join(dir, '.bridge', 'at_client_web.js'), 'existing bundle\n');
+    const calls: string[][] = [];
+
+    expect(() => fetchBridge({ run: release(calls), root: dir })).toThrow();
+
+    expect(readFileSync(join(dir, '.bridge', 'at_client_web.js'), 'utf8')).toBe('existing bundle\n');
+    expect(calls.some((args) => args[0] === 'release')).toBe(false);
+  });
+
+  it('fetch-bridge refuses a release manifest that differs from the committed copy', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const dir = root();
+    const calls: string[][] = [];
+    const run = release(calls, Buffer.from('{\n  "schemaVersion": 2\n}\n'));
+
+    const message = messageFrom(() => fetchBridge({ run, root: dir }));
+
+    expect(message).toBe(`bridge-manifest.json from ${tag} differs from the committed copy`);
+    expect(readFileSync(join(dir, 'bridge-manifest.json')).equals(committedManifest)).toBe(true);
+    expect(existsSync(join(dir, '.bridge', 'at_client_web.js'))).toBe(false);
+    expect(verifiedFiles(calls).some((path) => path.endsWith('bridge-manifest.json'))).toBe(true);
+  });
+
+  it('fetch-bridge accepts a release manifest byte-equal to the committed copy and attests it', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const dir = root();
+    const calls: string[][] = [];
+
+    const file = fetchBridge({ run: release(calls), root: dir });
+
+    expect(file).toBe(join(dir, '.bridge', 'at_client_web.js'));
+    const verified = verifiedFiles(calls);
+    expect(verified).toContain(file);
+    expect(verified.some((path) => path.endsWith('bridge-manifest.json'))).toBe(true);
   });
 });

@@ -26,8 +26,13 @@ export type {
 
 /** What `AtClient.create` takes to name the atSign, its keys and its scope. */
 export interface AtClientOptions {
-  /** The atSign to open, such as `@alice`. */
-  atSign: string;
+  /**
+   * The atSign to open, such as `@alice`. Must start with `@`, have more than
+   * that one character, and contain no whitespace or `:`; anything else is
+   * rejected with `invalid_argument` naming `AtClientOptions.atSign`. Passed
+   * to the bridge unchanged, not normalised here.
+   */
+  atSign: `@${string}`;
   /**
    * Required at runtime: it scopes every key this client reads and writes, and
    * names the enrollment's app; `bridgeOptions` rejects a missing or empty one
@@ -63,16 +68,41 @@ export interface AtKey {
   noNamespace?: boolean;
 }
 
+/**
+ * What `notify` sends: a `sharedWith` atSign and the key to send it, with no
+ * `sharedBy`, `public` or `cached` field. The owner is always the session
+ * atSign; `AtKey` is what a `subscribe` event carries.
+ */
+export interface NotifyKey {
+  /** The key's name: no `@`, `:`, whitespace or control character, and no leading or trailing `.`. */
+  key: string;
+  /** The atSign to notify: one `@atSign`, with no `:` or whitespace. Required. */
+  sharedWith: `@${string}`;
+  /** The namespace that qualifies the key; the client's when left out. One segment. */
+  namespace?: string;
+  /** Send the key with no namespace; a `namespace` beside it is ignored. */
+  noNamespace?: true;
+}
+
 /** One notification delivered to a `subscribe` iterator. */
 export interface AtEvent {
   /** What happened to the key. */
   operation: 'update' | 'delete';
-  /** The atSign that sent the notification, in `@name` form; it is the key's owner. */
+  /**
+   * The verified sender, in `@name` form; the authority for the key's owner.
+   * It is set from the authenticated sender, not from the key text.
+   */
   from: string;
-  /** The key that changed. */
+  /**
+   * The key that changed, built from the notification's key parts; its owner
+   * is the verified sender.
+   */
   key: AtKey;
-  /** The new value; absent when the notification carries none. */
-  value?: string | Uint8Array;
+  /**
+   * The new value; absent when the notification carries none. It is a string:
+   * these are the values the pinned bridge emits.
+   */
+  value?: string;
 }
 
 /** An enrollment request awaiting `approve` or `deny`. */
@@ -126,6 +156,12 @@ function bridgeOptions(opts: AtClientOptions): BridgeOptions {
     if (field in opts) throw new AtError('passkey sign-in is not supported in v1', 'invalid_argument');
   }
   const atSign = requireString(opts.atSign, 'AtClientOptions.atSign: must be a non-empty string');
+  if (!atSign.startsWith('@') || atSign.length < 2 || /[\s:]/.test(atSign)) {
+    throw new AtError(
+      "AtClientOptions.atSign: must start with @ and contain no whitespace or ':'",
+      'invalid_argument',
+    );
+  }
   const namespace = requireString(
     opts.namespace,
     'AtClientOptions.namespace: must be a non-empty string',
@@ -162,6 +198,7 @@ export type ConnectionStatus =
 export class AtClient {
   private readonly streams = new Set<{ end(): void }>();
   private closed = false;
+  private closing?: Promise<void>;
 
   private constructor(
     private readonly session: BridgeSession,
@@ -223,12 +260,14 @@ export class AtClient {
    * resolving true once it was delivered.
    *
    * The key is sent as atKey text, `[@recipient:]name[.namespace]@owner`:
-   * the namespace is the key's own or the session's unless `noNamespace` is
-   * set, and the owner is the key's `sharedBy` or the session's atSign. A
-   * `public` or `cached` key cannot be sent and rejects `invalid_argument`
-   * naming the flag.
+   * `sharedWith` is required; the namespace is the key's own or the session's
+   * unless `noNamespace` is set; the owner is always the session's atSign.
+   * Any malformed field — a name with a delimiter, a `sharedWith` that is not
+   * one `@atSign`, a `namespace` that is not one segment, a `sharedBy` that is
+   * not the session atSign, or a truthy `public` or `cached` flag — rejects
+   * `invalid_argument` naming `NotifyKey.<field>` before anything is sent.
    */
-  notify(key: AtKey, value: string): Promise<boolean> {
+  notify(key: NotifyKey, value: string): Promise<boolean> {
     return this.bridgedOpen(() =>
       this.session.notify(toKeyText(key, this.namespace, this.atSign), value),
     );
@@ -241,6 +280,7 @@ export class AtClient {
    * subscription ends, buffered events are discarded, and `next()` rejects
    * with `AtError('overflow')`; subscribe again. An error on the
    * notification stream rejects one `next()` and the stream carries on.
+   * A notification without a verified `@atSign` sender is not delivered.
    * Without `regex` it matches the client's namespace. Throws
    * `AtError('closed')` after `close()`.
    */
@@ -256,7 +296,8 @@ export class AtClient {
         regex ?? `\\.${this.namespace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@`,
         (notification) => {
           try {
-            queue.push(this.event(notification));
+            const event = this.event(notification);
+            if (event !== undefined) queue.push(event);
           } catch (error) {
             queue.fail(toAtError(error));
           }
@@ -306,15 +347,24 @@ export class AtClient {
     await this.bridgedOpen(() => this.session.deny(id));
   }
 
-  /** Closes the session and ends every open `subscribe` iterator; closing twice is a no-op. */
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    for (const stream of [...this.streams]) stream.end();
-    await bridged(() => this.session.close());
+  /**
+   * Closes the session and ends every open `subscribe` iterator once; returns
+   * the same promise to every call, so a failed close keeps rejecting.
+   */
+  close(): Promise<void> {
+    if (this.closing === undefined) {
+      this.closed = true;
+      for (const stream of [...this.streams]) stream.end();
+      this.closing = bridged(async () => {
+        await this.session.close();
+      });
+    }
+    return this.closing;
   }
 
-  private event(notification: BridgeNotification): AtEvent {
+  private event(notification: BridgeNotification): AtEvent | undefined {
+    const from = notification.from;
+    if (typeof from !== 'string' || from.length <= 1 || !from.startsWith('@')) return undefined;
     const event: AtEvent = {
       operation: notification.operation,
       from: notification.from,

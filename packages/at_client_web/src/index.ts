@@ -1,5 +1,5 @@
 import { AtError, toAtError, type AtErrorCode } from './error.js';
-import { parseKey, toBridgeKey } from './key.js';
+import { keyFromParts, toKeyText } from './key.js';
 import { openCollection, type Collection } from './collection.js';
 import {
   loadBridge,
@@ -26,9 +26,14 @@ export type {
 
 /** What `AtClient.create` takes to name the atSign, its keys and its scope. */
 export interface AtClientOptions {
-  /** The atSign to open, with its leading `@`. */
+  /** The atSign to open, such as `@alice`. */
   atSign: string;
-  /** Required: it scopes every key this client reads and writes, and names the enrollment's app. */
+  /**
+   * Required at runtime: it scopes every key this client reads and writes, and
+   * names the enrollment's app; `bridgeOptions` rejects a missing or empty one
+   * with `invalid_argument`. Optional in the type only so callers get that
+   * named error instead of a type error.
+   */
   namespace?: string;
   /**
    * The atSign's `.atKeys` document, as its JSON text or as an object. It
@@ -50,11 +55,11 @@ export interface AtKey {
   sharedWith?: string;
   /** Defaults to the client's `namespace`. */
   namespace?: string;
-  /** A public key (`public:`); set on the keys a `subscribe` event carries. */
+  /** A public key (`public:`); set on the keys a `subscribe` event carries and refused by `notify`. */
   public?: boolean;
-  /** A key cached from another atSign (`cached:`); set on the keys a `subscribe` event carries. */
+  /** A key cached from another atSign (`cached:`); set on the keys a `subscribe` event carries and refused by `notify`. */
   cached?: boolean;
-  /** The key has no namespace; set on the keys a `subscribe` event carries. */
+  /** The key has no namespace; set on the keys a `subscribe` event carries, and honored by `notify`. */
   noNamespace?: boolean;
 }
 
@@ -106,17 +111,31 @@ function requireSecureBrowser(): void {
   }
 }
 
+/** [value] when it is a non-empty string; throws `invalid_argument` with [message] otherwise. */
+function requireString(value: unknown, message: string): string {
+  if (typeof value !== 'string' || value === '') throw new AtError(message, 'invalid_argument');
+  return value;
+}
+
 /** The bridge's options for [opts]. */
 function bridgeOptions(opts: AtClientOptions): BridgeOptions {
-  if (!opts.namespace) throw new AtError('AtClientOptions.namespace is required', 'bad_key');
-  if (opts.keys === undefined || opts.keys === null) {
-    throw new AtError('AtClientOptions.keys is required', 'bad_key');
+  if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new AtError('AtClientOptions: must be an object', 'invalid_argument');
   }
-  const options: BridgeOptions = {
-    atSign: opts.atSign,
-    namespace: opts.namespace,
-    keys: opts.keys,
-  };
+  for (const field of ['passkey', 'rpId', 'rpName'] as const) {
+    if (field in opts) throw new AtError('passkey sign-in is not supported in v1', 'invalid_argument');
+  }
+  const atSign = requireString(opts.atSign, 'AtClientOptions.atSign: must be a non-empty string');
+  const namespace = requireString(
+    opts.namespace,
+    'AtClientOptions.namespace: must be a non-empty string',
+  );
+  const { keys } = opts;
+  const keysShapeOk = typeof keys === 'string' || (typeof keys === 'object' && keys !== null && !Array.isArray(keys));
+  if (!keysShapeOk) {
+    throw new AtError('AtClientOptions.keys: must be an .atKeys JSON object or its text', 'invalid_argument');
+  }
+  const options: BridgeOptions = { atSign, namespace, keys };
   if (opts.rootDomain !== undefined) options.rootDomain = opts.rootDomain;
   return options;
 }
@@ -147,6 +166,7 @@ export class AtClient {
   private constructor(
     private readonly session: BridgeSession,
     private readonly namespace: string,
+    private readonly atSign: string,
   ) {}
 
   /** Opens the session for [opts]: the atSign, its `.atKeys` and the namespace. */
@@ -154,7 +174,7 @@ export class AtClient {
     requireSecureBrowser();
     const options = bridgeOptions(opts);
     const session = await bridged(async () => (await loadBridge()).create(options));
-    return new AtClient(session, options.namespace);
+    return new AtClient(session, options.namespace.toLowerCase(), options.atSign.toLowerCase());
   }
 
   /**
@@ -168,8 +188,7 @@ export class AtClient {
     name: string,
     options: { type: string; eventSource?: 'data' | 'notifs' | 'both'; expiration?: number },
   ): Promise<Collection<T>> {
-    return bridged(async () => {
-      this.assertOpen();
+    return this.bridgedOpen(async () => {
       const opened = await this.session.collection(name, options);
       return openCollection<T>(opened, {
         assertOpen: () => this.assertOpen(),
@@ -187,6 +206,9 @@ export class AtClient {
   /** Calls [listener] with each later change of `status`; returns the function that stops it. Throws `AtError('closed')` after `close()`. */
   onStatus(listener: (status: ConnectionStatus) => void): () => void {
     this.assertOpen();
+    if (typeof listener !== 'function') {
+      throw new AtError('onStatus listener must be a function', 'invalid_argument');
+    }
     try {
       const off = this.session.onStatus((status) => listener(status as ConnectionStatus));
       if (typeof off !== 'function') throw off;
@@ -196,9 +218,20 @@ export class AtClient {
     }
   }
 
-  /** Sends `value` to the key's `sharedWith` atSign as a notification. */
+  /**
+   * Sends `value` to the key's `sharedWith` atSign as a notification,
+   * resolving true once it was delivered.
+   *
+   * The key is sent as atKey text, `[@recipient:]name[.namespace]@owner`:
+   * the namespace is the key's own or the session's unless `noNamespace` is
+   * set, and the owner is the key's `sharedBy` or the session's atSign. A
+   * `public` or `cached` key cannot be sent and rejects `invalid_argument`
+   * naming the flag.
+   */
   notify(key: AtKey, value: string): Promise<boolean> {
-    return bridged(() => this.session.notify(toBridgeKey(key, this.namespace), value));
+    return this.bridgedOpen(() =>
+      this.session.notify(toKeyText(key, this.namespace, this.atSign), value),
+    );
   }
 
   /**
@@ -221,7 +254,13 @@ export class AtClient {
     try {
       const subscribed = this.session.subscribe(
         regex ?? `\\.${this.namespace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@`,
-        (notification) => queue.push(this.event(notification)),
+        (notification) => {
+          try {
+            queue.push(this.event(notification));
+          } catch (error) {
+            queue.fail(toAtError(error));
+          }
+        },
         (error) => queue.fail(toAtError(error)),
       );
       if (typeof subscribed !== 'function') throw subscribed;
@@ -234,29 +273,37 @@ export class AtClient {
   }
 
   private assertOpen(): void {
-    if (this.closed) throw new AtError('the client is closed', 'closed');
+    if (this.closed) throw new AtError('the session is closed', 'closed');
+  }
+
+  /** `bridged`, rejecting with `closed` first when the client is closed. */
+  private bridgedOpen<R>(call: () => Promise<R>): Promise<R> {
+    return bridged(() => {
+      this.assertOpen();
+      return call();
+    });
   }
 
   /** A one-time code a new device quotes to ask for enrollment. Needs `__manage`. */
   otp(): Promise<string> {
-    return bridged(() => this.session.otp());
+    return this.bridgedOpen(() => this.session.otp());
   }
 
   /** The enrollment requests awaiting a decision. Needs `__manage`. */
   pendingEnrollments(): Promise<PendingEnrollment[]> {
-    return bridged(async () =>
+    return this.bridgedOpen(async () =>
       (await this.session.pendingEnrollments()).map((e: BridgeEnrollment) => ({ ...e })),
     );
   }
 
   /** Approves the pending request [id] for what it asked for. Needs `__manage`. */
   async approve(id: string): Promise<void> {
-    await bridged(() => this.session.approve(id));
+    await this.bridgedOpen(() => this.session.approve(id));
   }
 
   /** Denies the pending request [id]. Needs `__manage`. */
   async deny(id: string): Promise<void> {
-    await bridged(() => this.session.deny(id));
+    await this.bridgedOpen(() => this.session.deny(id));
   }
 
   /** Closes the session and ends every open `subscribe` iterator; closing twice is a no-op. */
@@ -271,7 +318,7 @@ export class AtClient {
     const event: AtEvent = {
       operation: notification.operation,
       from: notification.from,
-      key: parseKey(notification.key, this.namespace),
+      key: keyFromParts(notification.keyParts, notification.from),
     };
     if (notification.value !== null && notification.value !== undefined) {
       event.value = notification.value;

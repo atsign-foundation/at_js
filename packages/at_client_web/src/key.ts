@@ -1,81 +1,78 @@
+import { AtError } from './error.js';
 import type { AtKey } from './index.js';
 
-/** A key as the bridge takes it: absent fields are left out. */
-export interface BridgeKey {
-  key: string;
-  /** Absent for a key with no namespace (then [noNamespace] is true). */
-  namespace?: string;
-  sharedWith?: string;
-  sharedBy?: string;
-  public?: true;
-  cached?: true;
-  noNamespace?: true;
-}
-
-/** The bridge's form of [key], under [namespace] unless it names its own. */
-export function toBridgeKey(key: AtKey, namespace: string): BridgeKey {
-  const bridgeKey: BridgeKey = { key: key.key };
-  if (key.noNamespace === true) bridgeKey.noNamespace = true;
-  else bridgeKey.namespace = key.namespace ?? namespace;
-  if (key.sharedWith !== undefined) bridgeKey.sharedWith = key.sharedWith;
-  if (key.sharedBy !== undefined) bridgeKey.sharedBy = key.sharedBy;
-  if (key.public === true) bridgeKey.public = true;
-  if (key.cached === true) bridgeKey.cached = true;
-  return bridgeKey;
+/** [value] when it is a non-empty string; throws `invalid_argument` naming [field] otherwise. */
+function text(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value === '') {
+    throw new AtError(`AtKey.${field}: must be a non-empty string`, 'invalid_argument');
+  }
+  return value;
 }
 
 /**
- * The `AtKey` a key string names: `[cached:][public:|@with:]key.namespace[@by]`.
- * The namespace is [namespace] when the key ends in it, else the last
- * dot-separated segment; a key with no dot has none and is marked
- * `noNamespace`. The `public:` and `cached:` prefixes are kept as flags, so
- * the result names the same record when passed back to the client.
+ * The atKey text `notify` takes for [key]:
+ * `[@recipient:]name[.namespace]@owner`.
+ *
+ * The namespace is [key.namespace] (lowercased), else [namespace]; it is left
+ * off when [key.noNamespace] is true, and a namespace given beside that flag
+ * is ignored. The owner is [key.sharedBy], else [atSign]. A `public` or
+ * `cached` key cannot be sent as a notification, and throws `AtError`
+ * `invalid_argument` naming the flag; a key part that is empty or not a
+ * string — the name, `sharedWith`, `sharedBy` or a used `namespace` — throws
+ * it naming the field; a [key] that is not an object throws it naming `AtKey`.
  */
-export function parseKey(text: string, namespace?: string): AtKey {
-  let rest = text;
-  const key: Partial<AtKey> = {};
-
-  if (rest.startsWith('cached:')) {
-    key.cached = true;
-    rest = rest.slice('cached:'.length);
+export function toKeyText(key: AtKey, namespace: string, atSign: string): string {
+  if (typeof key !== 'object' || key === null || Array.isArray(key)) {
+    throw new AtError('AtKey: must be an object', 'invalid_argument');
   }
-
-  if (rest.startsWith('public:')) {
-    key.public = true;
-    rest = rest.slice('public:'.length);
-  } else if (rest.startsWith('@')) {
-    const colon = rest.indexOf(':');
-    if (colon > 0) {
-      key.sharedWith = rest.slice(0, colon);
-      rest = rest.slice(colon + 1);
-    }
+  if (key.public === true) {
+    throw new AtError('AtKey.public: cannot be sent in a notification', 'invalid_argument');
   }
-
-  const at = rest.lastIndexOf('@');
-  if (at >= 0) {
-    key.sharedBy = rest.slice(at);
-    rest = rest.slice(0, at);
+  if (key.cached === true) {
+    throw new AtError('AtKey.cached: cannot be sent in a notification', 'invalid_argument');
   }
+  const name = text(key.key, 'key');
+  const sharedWith = key.sharedWith === undefined ? undefined : text(key.sharedWith, 'sharedWith');
+  const sharedBy = key.sharedBy === undefined ? undefined : text(key.sharedBy, 'sharedBy');
+  const recipient = sharedWith === undefined ? '' : `${sharedWith}:`;
+  const qualified =
+    key.noNamespace === true
+      ? name
+      : `${name}.${(key.namespace === undefined ? namespace : text(key.namespace, 'namespace')).toLowerCase()}`;
+  return `${recipient}${qualified}${sharedBy ?? atSign}`;
+}
 
-  const suffix = namespace === undefined ? undefined : `.${namespace}`;
-  const dot = rest.lastIndexOf('.');
-  if (suffix !== undefined && rest.endsWith(suffix) && rest.length > suffix.length) {
-    key.key = rest.slice(0, -suffix.length);
-    key.namespace = namespace;
-  } else if (dot > 0) {
-    key.key = rest.slice(0, dot);
-    key.namespace = rest.slice(dot + 1);
-  } else {
-    key.key = rest;
-    key.noNamespace = true;
+/** The parts of a notification's key, as the bridge parses and verifies them. */
+export interface BridgeKeyParts {
+  name: string;
+  namespace: string | null;
+  sharedWith: string | null;
+  sharedBy: string;
+  isPublic: boolean;
+  isCached: boolean;
+}
+
+/**
+ * The `AtKey` a notification's [parts] name, owned by [from]. A key with no
+ * namespace is marked `noNamespace`; the `public` and `cached` flags are kept,
+ * so the result names the same record when passed back to the client. Parts
+ * of another shape throw `AtError` `bad_key`.
+ */
+export function keyFromParts(parts: BridgeKeyParts, from: string): AtKey {
+  const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+  const optional = (value: unknown): value is string | null => value === null || text(value);
+  if (
+    typeof parts !== 'object' || parts === null ||
+    !text(parts.name) || !optional(parts.namespace) || !optional(parts.sharedWith)
+  ) {
+    throw new AtError('notification keyParts: missing or malformed', 'bad_key');
   }
-
-  const ordered: AtKey = { key: key.key! };
-  if (key.namespace !== undefined) ordered.namespace = key.namespace;
-  if (key.sharedWith !== undefined) ordered.sharedWith = key.sharedWith;
-  if (key.sharedBy !== undefined) ordered.sharedBy = key.sharedBy;
-  if (key.public) ordered.public = true;
-  if (key.cached) ordered.cached = true;
-  if (key.noNamespace) ordered.noNamespace = true;
-  return ordered;
+  const key: AtKey = { key: parts.name };
+  if (parts.namespace === null) key.noNamespace = true;
+  else key.namespace = parts.namespace;
+  if (parts.sharedWith !== null) key.sharedWith = parts.sharedWith;
+  key.sharedBy = from;
+  if (parts.isPublic === true) key.public = true;
+  if (parts.isCached === true) key.cached = true;
+  return key;
 }

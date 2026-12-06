@@ -1,81 +1,100 @@
 import { describe, expect, it } from 'vitest';
-import { parseKey, toBridgeKey } from '../src/key.js';
+import { keyFromParts, toKeyText } from '../src/key.js';
+import { AtError } from '../src/error.js';
 
-describe('toBridgeKey', () => {
-  it('defaults the namespace and drops absent fields', () => {
-    expect(toBridgeKey({ key: 'note' }, 'wavi')).toEqual({ key: 'note', namespace: 'wavi' });
+describe('toKeyText', () => {
+  const self = '@alice';
+
+  it('composes the recipient, key, session namespace and session atSign', () => {
+    expect(toKeyText({ key: 'note', sharedWith: '@bob' }, 'wavi', self)).toBe('@bob:note.wavi@alice');
   });
 
-  it('keeps an explicit namespace, sharedWith and sharedBy', () => {
+  it('keeps an explicit namespace, lowercased, and an explicit owner', () => {
     expect(
-      toBridgeKey({ key: 'k', namespace: 'tally', sharedWith: '@bob', sharedBy: '@alice' }, 'wavi'),
-    ).toEqual({ key: 'k', namespace: 'tally', sharedWith: '@bob', sharedBy: '@alice' });
+      toKeyText({ key: 'k', namespace: 'Other', sharedWith: '@bob', sharedBy: '@carol' }, 'wavi', self),
+    ).toBe('@bob:k.other@carol');
   });
 
-  it('does not carry undefined properties onto the bridge object', () => {
-    const bridgeKey = toBridgeKey({ key: 'k', sharedWith: undefined }, 'wavi');
-    expect(Object.keys(bridgeKey).sort()).toEqual(['key', 'namespace']);
+  it('adds no namespace, and ignores a given one, when noNamespace is true', () => {
+    expect(toKeyText({ key: 'k', sharedWith: '@bob', noNamespace: true }, 'wavi', self)).toBe('@bob:k@alice');
+    expect(
+      toKeyText({ key: 'k', namespace: 'other', sharedWith: '@bob', noNamespace: true }, 'wavi', self),
+    ).toBe('@bob:k@alice');
   });
+
+  it('leaves off a recipient that is not given, for the bridge to refuse', () => {
+    expect(toKeyText({ key: 'k' }, 'wavi', self)).toBe('k.wavi@alice');
+  });
+
+  it('refuses a public key, naming the flag', () => {
+    expect(refusal({ key: 'k', sharedWith: '@bob', public: true })).toMatchObject({
+      code: 'invalid_argument',
+      message: 'AtKey.public: cannot be sent in a notification',
+    });
+  });
+
+  it('refuses a cached key, naming the flag', () => {
+    expect(refusal({ key: 'k', sharedWith: '@bob', cached: true })).toMatchObject({
+      code: 'invalid_argument',
+      message: 'AtKey.cached: cannot be sent in a notification',
+    });
+  });
+
+  function refusal(key: Parameters<typeof toKeyText>[0]): AtError {
+    try {
+      toKeyText(key, 'wavi', self);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AtError);
+      return error as AtError;
+    }
+    throw new Error('expected a refusal');
+  }
 });
 
-describe('keys to the bridge', () => {
-  it('sends the flags and no default namespace for a key that had none', () => {
-    expect(toBridgeKey(parseKey('public:plain@alice', 'wavi'), 'wavi')).toEqual({
-      key: 'plain', sharedBy: '@alice', public: true, noNamespace: true,
-    });
+describe('keyFromParts', () => {
+  const parts = (over: Record<string, unknown> = {}) => ({
+    name: 'note', namespace: 'wavi', sharedWith: null, sharedBy: '@alice', isPublic: false, isCached: false, ...over,
   });
 
-  it('sends public and cached through', () => {
-    expect(toBridgeKey({ key: 'k', public: true, cached: true }, 'wavi')).toEqual({
-      key: 'k', namespace: 'wavi', public: true, cached: true,
-    });
-  });
-});
-
-describe('parseKey', () => {
-  it('splits a self key into key, namespace and sharedBy', () => {
-    expect(parseKey('@alice:note.wavi@alice', 'wavi')).toEqual({
-      key: 'note', namespace: 'wavi', sharedWith: '@alice', sharedBy: '@alice',
-    });
+  it('names the key, its namespace and its owner', () => {
+    expect(keyFromParts(parts(), '@alice')).toEqual({ key: 'note', namespace: 'wavi', sharedBy: '@alice' });
   });
 
-  it('reads a key with no recipient prefix', () => {
-    expect(parseKey('note.wavi@alice', 'wavi')).toEqual({
-      key: 'note', namespace: 'wavi', sharedBy: '@alice',
-    });
-  });
-
-  it('keeps dots in the key when the namespace is the default', () => {
-    expect(parseKey('rpc.req.1.tally@alice', 'tally')).toEqual({
+  it('keeps dots in the name', () => {
+    expect(keyFromParts(parts({ name: 'rpc.req.1', namespace: 'tally' }), '@alice')).toEqual({
       key: 'rpc.req.1', namespace: 'tally', sharedBy: '@alice',
     });
   });
 
-  it('takes the last segment as the namespace when it is not the default', () => {
-    expect(parseKey('@bob:a.b.other@alice', 'wavi')).toEqual({
-      key: 'a.b', namespace: 'other', sharedWith: '@bob', sharedBy: '@alice',
-    });
+  it('takes the owner from the sending atSign', () => {
+    expect(keyFromParts(parts({ sharedBy: '@carol' }), '@bob')).toEqual({ key: 'note', namespace: 'wavi', sharedBy: '@bob' });
   });
 
-  it('carries the public and cached prefixes', () => {
-    expect(parseKey('public:note.wavi@alice', 'wavi')).toEqual({
-      key: 'note', namespace: 'wavi', sharedBy: '@alice', public: true,
-    });
-    expect(parseKey('cached:@bob:note.wavi@alice', 'wavi')).toEqual({
+  it('carries the recipient and the public and cached flags', () => {
+    expect(keyFromParts(parts({ sharedWith: '@bob', isCached: true }), '@alice')).toEqual({
       key: 'note', namespace: 'wavi', sharedWith: '@bob', sharedBy: '@alice', cached: true,
     });
-    expect(parseKey('cached:public:note.wavi@alice', 'wavi')).toEqual({
+    expect(keyFromParts(parts({ isPublic: true, isCached: true }), '@alice')).toEqual({
       key: 'note', namespace: 'wavi', sharedBy: '@alice', public: true, cached: true,
     });
   });
 
   it('leaves the namespace out of a key that has none and says so', () => {
-    expect(parseKey('@bob:shared_key@alice')).toEqual({
+    expect(keyFromParts(parts({ name: 'shared_key', namespace: null, sharedWith: '@bob' }), '@alice')).toEqual({
       key: 'shared_key', sharedWith: '@bob', sharedBy: '@alice', noNamespace: true,
     });
   });
 
-  it('accepts a string with no owner', () => {
-    expect(parseKey('rpc.req.1.tally', 'tally')).toEqual({ key: 'rpc.req.1', namespace: 'tally' });
+  it('rejects parts that are missing or of another shape with bad_key', () => {
+    for (const bad of [undefined, null, 'note.wavi@alice', parts({ name: '' }), parts({ name: 1 }), parts({ namespace: 1 }), parts({ sharedWith: '' })]) {
+      let error: unknown;
+      try {
+        keyFromParts(bad as never, '@alice');
+      } catch (e) {
+        error = e;
+      }
+      expect(error).toBeInstanceOf(AtError);
+      expect((error as AtError).code).toBe('bad_key');
+    }
   });
 });

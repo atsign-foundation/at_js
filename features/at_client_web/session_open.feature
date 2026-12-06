@@ -1,6 +1,8 @@
 # Threats: impersonation is the only surface here: the session atSign is the
 # only owner ever composed, and the bridge re-canonicalises it. Forgery,
-# replay, race and DoS do not apply to a synchronous option check.
+# replay, race and DoS do not apply to a synchronous option check. Decrypting a
+# registrar .atKeys file is local, with the key the file carries: it makes no
+# integrity claim, so forgery and replay do not apply there either.
 
 Feature: A browser opens an atSign session only where it safely can
 
@@ -98,3 +100,35 @@ Feature: A browser opens an atSign session only where it safely can
     Given a secure page
     When create is called with the atSign @Bob.Smith
     Then the bridge is asked to open the session with @Bob.Smith
+
+  Scenario: a registrar .atKeys file with self-encrypted fields hands the bridge the decrypted document
+    Given a secure page
+    And a .atKeys file whose key fields are self-encrypted under its selfEncryptionKey
+    When create is called with that file as keys
+    Then the bridge is asked to open the session with the decrypted document
+    And a string file reaches the bridge as a string and an object as a new object
+
+  Scenario: a plain .atKeys document is passed through unchanged
+    Given a .atKeys document whose key fields are not encrypted
+    When it is read
+    Then the same document is returned
+
+  Scenario: an encrypted field that cannot be decrypted rejects bad_key naming the field and no key text
+    Given a secure page
+    When create is called with a .atKeys file whose field has the wrong key, bad padding or is not a key
+    Then it rejects with AtError code bad_key
+    And the message names the field
+    And the message holds no key text
+
+  Scenario: a 24-byte selfEncryptionKey rejects bad_key as not supported
+    Given a .atKeys file whose selfEncryptionKey is 24 bytes
+    When it is read
+    Then it rejects with AtError code bad_key
+    And the message says 24-byte keys are not supported
+
+  Scenario: a keys document whose getter throws rejects bad_key, not internal
+    Given a secure page
+    When create is called with keys whose getter throws
+    Then it rejects with AtError code bad_key
+    And the message holds none of the thrown text
+    And the bridge is not reached

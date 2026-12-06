@@ -7,7 +7,6 @@
 // (and any pubspec_overrides.yaml) so its dependencies resolve from pub.dev.
 // No key text is ever printed.
 import { execFileSync } from "node:child_process";
-import { createDecipheriv } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -22,21 +21,6 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const VE_ATSIGNS = ["@alice🛠", "@bob🛠", "@colin🛠", "@eve🛠"];
-
-// The legacy `.atKeys` fields the demo fixtures carry self-encrypted: base64 of
-// AES-CTR ciphertext under the base64 `selfEncryptionKey` beside them.
-const SELF_ENCRYPTED_FIELDS = [
-  "aesPkamPublicKey",
-  "aesPkamPrivateKey",
-  "aesEncryptPublicKey",
-  "aesEncryptPrivateKey",
-];
-const CIPHERS = new Map([
-  [16, "aes-128-ctr"],
-  [24, "aes-192-ctr"],
-  [32, "aes-256-ctr"],
-]);
-const ZERO_IV = Buffer.alloc(16);
 
 const SKIPPED = new Set([
   ".dart_tool",
@@ -72,66 +56,6 @@ export function unusableKeys(keysDir) {
       return true;
     }
   });
-}
-
-/**
- * [bytes] without the PKCS#7 padding the SDK adds before it encrypts: a last
- * byte `n` (1..16) repeated `n` times. Anything else is returned whole.
- */
-function withoutPadding(bytes) {
-  const n = bytes.at(-1);
-  if (n === undefined || n < 1 || n > 16 || n > bytes.length) return bytes;
-  for (let i = bytes.length - n; i < bytes.length; i += 1)
-    if (bytes[i] !== n) return bytes;
-  return bytes.subarray(0, bytes.length - n);
-}
-
-/**
- * Returns the `.atKeys` document in [text] as JSON text with the legacy
- * self-encrypted fields (the ones present) replaced by their plaintext.
- *
- * The demo fixtures are self-encrypted: the four AES fields hold base64 of
- * AES-CTR ciphertext under the base64 `selfEncryptionKey` that sits beside them
- * in the clear. The browser bridge takes the plain document (its key parse does
- * not self-decrypt), so the suite decrypts the fields before the page sees the
- * keys. The cipher follows the decoded key length (16, 24 or 32 bytes) and the
- * IV is 16 zero bytes. The SDK PKCS#7-pads the text before encrypting, so the
- * padding is stripped after decrypting.
- * Without a `selfEncryptionKey`, or without any of the four fields, [text] is
- * returned unchanged. Key material never enters an error message.
- */
-export function plainKeysDocument(text) {
-  const document = JSON.parse(text);
-  if (
-    document === null ||
-    typeof document !== "object" ||
-    Array.isArray(document)
-  )
-    return text;
-  const selfEncryptionKey = document.selfEncryptionKey;
-  if (typeof selfEncryptionKey !== "string") return text;
-  const fields = SELF_ENCRYPTED_FIELDS.filter(
-    (field) => typeof document[field] === "string",
-  );
-  if (fields.length === 0) return text;
-
-  const key = Buffer.from(selfEncryptionKey, "base64");
-  const cipher = CIPHERS.get(key.length);
-  if (cipher === undefined) {
-    throw new Error(
-      `selfEncryptionKey decodes to ${key.length} bytes: expected a 16, 24 or 32 byte key`,
-    );
-  }
-  for (const field of fields) {
-    const decipher = createDecipheriv(cipher, key, ZERO_IV);
-    const ciphertext = Buffer.from(document[field], "base64");
-    const padded = Buffer.concat([
-      decipher.update(ciphertext),
-      decipher.final(),
-    ]);
-    document[field] = withoutPadding(padded).toString("utf8");
-  }
-  return JSON.stringify(document);
 }
 
 /**

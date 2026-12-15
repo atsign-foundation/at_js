@@ -1,12 +1,29 @@
+# Threats: forgery and impersonation are refused locally (a sharedBy that is
+# not the session atSign is rejected, and the owner is always the session's)
+# and again by the bridge. There is no replay or race surface: composing the
+# atKey text is a pure function. DoS: the bridge parses the key text once and
+# checks it with AtKeyValidators before sending (the session's `_atKey`); this
+# package adds no length limit of its own.
+#
+# Inbound, subscribe takes a key's owner only from the bridge's verified
+# sender: a notification with no verified sender is dropped. Forgery: the owner
+# comes only from `from`. Replay, race and DoS: no new surface.
+#
+# Closing: race is concurrent closes sharing one bridge close; replay is a
+# failed close staying failed, never replayed into a reported success. The
+# same promise goes back to every caller, concurrent or later.
+
 Feature: notify sends to another atSign and subscribe delivers only genuine events
 
   notify sends a value on a key shared with another atSign and resolves true
   when it was delivered. The key is sent as atKey text — the recipient, the
-  key with its namespace, and the owner — built from the AtKey and the
-  session's namespace and atSign; a public or cached key is refused locally.
-  subscribe registers when called and hands the app
-  events as an async iterator. A notification this session sent, or one whose
-  key owner is not its sender, is never delivered. The iterator buffers up to
+  key with its namespace, and the owner — built from the NotifyKey and the
+  session's namespace and atSign; sharedWith is required, the owner is always
+  the session atSign, and a malformed field is refused locally with
+  invalid_argument naming NotifyKey.<field>. subscribe registers when called
+  and hands the app
+  events as an async iterator. Each event's key owner is the verified sender; a
+  notification with no verified sender is skipped. The iterator buffers up to
   4096 events; past that it ends and its next() rejects overflow.
 
   Scenario: notify sends the key as atKey text with the session namespace and atSign
@@ -14,32 +31,56 @@ Feature: notify sends to another atSign and subscribe delivers only genuine even
     When notify is called on key k shared with @bob without a namespace
     Then the bridge is called with @bob:k.tally@alice and the value
 
-  Scenario: notify keeps an explicit namespace and owner
+  Scenario: notify with a sharedBy other than the session atSign rejects invalid_argument and sends nothing
     Given an open session in namespace tally, as @alice
     When notify is called on key k with namespace other, shared with @bob by @carol
-    Then the bridge is called with @bob:k.other@carol and the value
+    Then it rejects with AtError code invalid_argument naming NotifyKey.sharedBy
+    And the bridge is not asked to notify
+
+  Scenario: notify accepts a sharedBy equal to the session atSign in any case
+    Given an open session in namespace tally, as @alice
+    When notify is called on key k shared with @bob by @ALICE
+    Then the bridge is called with @bob:k.tally@alice and the value
+
+  Scenario: notify without sharedWith rejects invalid_argument naming NotifyKey.sharedWith and sends nothing
+    Given an open session
+    When notify is called on key k with no sharedWith
+    Then it rejects with AtError code invalid_argument naming NotifyKey.sharedWith
+    And the bridge is not asked to notify
 
   Scenario: notify with noNamespace sends the key with no namespace
     Given an open session in namespace tally, as @alice
     When notify is called on key k shared with @bob with noNamespace true and namespace other
     Then the bridge is called with @bob:k@alice and the value
 
+  Scenario: notify refuses delimiters in key parts with invalid_argument naming the field
+    Given an open session
+    When notify is called with an @, ':', whitespace or control character in the key name, a namespace that is not one word, or a sharedWith or sharedBy that is not one @atSign
+    Then each rejects with AtError code invalid_argument naming NotifyKey.<field>
+    And the bridge is not asked to notify
+
+  Scenario: notify refuses a truthy public or cached flag
+    Given an open session
+    When notify is called with public or cached set to a truthy value
+    Then each rejects with AtError code invalid_argument naming NotifyKey.public or NotifyKey.cached
+    And the bridge is not asked to notify
+
   Scenario: notify with a public or cached key rejects invalid_argument naming the flag and sends nothing
     Given an open session
     When notify is called with public true or cached true
-    Then each rejects with AtError code invalid_argument naming the flag
+    Then each rejects with AtError code invalid_argument naming NotifyKey.public or NotifyKey.cached
     And the bridge is not asked to notify
 
   Scenario: notify with an empty or non-string key part rejects invalid_argument naming the field and sends nothing
     Given an open session
-    When notify is called with an empty or non-string key name, sharedWith, sharedBy or namespace
-    Then each rejects with AtError code invalid_argument naming AtKey.<field>
+    When notify is called with an empty or non-string key name, sharedWith or namespace
+    Then each rejects with AtError code invalid_argument naming NotifyKey.<field>
     And the bridge is not asked to notify
 
-  Scenario: notify with a key that is not a plain object rejects invalid_argument naming AtKey and sends nothing
+  Scenario: notify with a key that is not a plain object rejects invalid_argument naming NotifyKey and sends nothing
     Given an open session
     When notify is called with a null, undefined or non-object key
-    Then it rejects with AtError code invalid_argument naming AtKey
+    Then it rejects with AtError code invalid_argument naming NotifyKey
     And the bridge is not asked to notify
 
   Scenario: a subscription that buffers past the cap unsubscribes and rejects with overflow
@@ -55,6 +96,30 @@ Feature: notify sends to another atSign and subscribe delivers only genuine even
     Then both iterators finish done
     And each subscription is unsubscribed
     And the bridge session is closed once
+
+  Scenario: a failed close rejects again on every retry and closes the bridge session once
+    Given an open client whose bridge close rejects with { code: 'internal', message }
+    When close is called twice
+    Then each call rejects with AtError code internal
+    And the bridge session is closed once
+
+  Scenario: concurrent close calls share one bridge close
+    Given an open client whose bridge close has not finished
+    When close is called twice before the first finishes
+    Then both calls return the same promise
+    And the bridge session is closed once
+
+  Scenario: close returns the same promise to every call and ends iterators once
+    Given two open subscriptions
+    When close is called twice
+    Then both calls return the same promise object
+    And each subscription is ended once
+
+  Scenario: calls after a failed close reject closed
+    Given a client whose close failed
+    When notify is called
+    Then it rejects with AtError code closed
+    And the bridge is not asked to notify
 
   Scenario: subscribe after close throws closed without touching the bridge
     Given a closed client
@@ -91,3 +156,13 @@ Feature: notify sends to another atSign and subscribe delivers only genuine even
     Given an open subscription
     When a notification arrives with key parts, a recipient, the public and cached flags or no namespace
     Then the event's key carries the name, namespace, recipient and flags, sharedBy is the sending atSign, and a missing namespace is marked noNamespace
+
+  Scenario: subscribe takes the key owner from the verified sender
+    Given an open subscription
+    When a notification arrives from @bobsmith with key parts that name another owner
+    Then the event's key owner is @bobsmith and its from is @bobsmith
+
+  Scenario: subscribe skips a notification with no verified sender
+    Given an open subscription
+    When notifications arrive with no @-prefixed from and then a well-formed one
+    Then only the well-formed notification is yielded

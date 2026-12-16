@@ -117,15 +117,27 @@ describe('create', () => {
     });
   });
 
-  it('a missing namespace rejects bad_key before loading the bridge', async () => {
+  it('a missing namespace rejects invalid_argument before loading the bridge', async () => {
     const error = await rejection(AtClient.create({ atSign: '@alice', keys }));
-    expect(error.code).toBe('bad_key');
+    expect(error.code).toBe('invalid_argument');
     expect(loader).not.toHaveBeenCalled();
   });
 
-  it('missing keys reject bad_key before loading the bridge', async () => {
-    const error = await rejection(AtClient.create({ atSign: '@alice', namespace: 'tally' } as never));
-    expect(error.code).toBe('bad_key');
+  it('a non-string namespace rejects invalid_argument before loading the bridge', async () => {
+    for (const bad of [5, true, {}, ['tally'], '']) {
+      const error = await rejection(AtClient.create({ ...opts, namespace: bad } as never));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toBe('AtClientOptions.namespace: must be a non-empty string');
+    }
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('missing or mistyped keys reject invalid_argument naming keys before loading the bridge', async () => {
+    for (const bad of [undefined, null, 5, true, [keys]]) {
+      const error = await rejection(AtClient.create({ atSign: '@alice', namespace: 'tally', keys: bad } as never));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toBe('AtClientOptions.keys: must be an .atKeys JSON object or its text');
+    }
     expect(loader).not.toHaveBeenCalled();
   });
 
@@ -159,7 +171,8 @@ describe('error mapping', () => {
   it('maps every code through unchanged', async () => {
     for (const code of [
       'pkam_refused', 'offline', 'onboarding_incomplete', 'enrollment_denied',
-      'enrollment_conveyance_failed', 'closed', 'unsupported', 'internal', 'bad_key',
+      'enrollment_in_flight', 'enrollment_conveyance_failed', 'closed', 'unsupported', 'internal',
+      'bad_key', 'invalid_argument',
       'COLLECTION_INVALID_ARGUMENT', 'COLLECTION_ITEM_NOT_FOUND', 'COLLECTION_ITEM_NOT_OWNER',
       'COLLECTION_ITEM_ALREADY_EXISTS', 'COLLECTION_ITEM_HAS_SUB_ITEMS', 'COLLECTION_ITEM_UNREADABLE',
       'COLLECTION_ITEM_TOO_DEEP', 'COLLECTION_TYPE_MISMATCH', 'COLLECTION_ITEM_WRONG_TYPE',
@@ -177,6 +190,27 @@ describe('error mapping', () => {
       name: 'AtError',
       code: 'enrollment_conveyance_failed',
       message: 'not delivered',
+    });
+  });
+
+  it('maps invalid_argument through unchanged', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.subscribe.mockReturnValueOnce({ code: 'invalid_argument', message: 'regex: must be a string' } as never);
+    expect(() => client.subscribe('x')).toThrow(
+      expect.objectContaining({ name: 'AtError', code: 'invalid_argument', message: 'regex: must be a string' }),
+    );
+  });
+
+  it('maps enrollment_in_flight through unchanged', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.deny.mockRejectedValueOnce({
+      code: 'enrollment_in_flight',
+      message: 'a decision for this request is already in flight',
+    });
+    expect(await rejection(client.deny('e1'))).toMatchObject({
+      name: 'AtError',
+      code: 'enrollment_in_flight',
+      message: 'a decision for this request is already in flight',
     });
   });
 
@@ -434,18 +468,20 @@ describe('status', () => {
 
   it('onStatus rejects non-function listeners before touching the bridge', async () => {
     const client = await AtClient.create(opts);
-    expect(() => client.onStatus(null as never)).toThrow(expect.objectContaining({ code: 'internal' }));
+    expect(() => client.onStatus(null as never)).toThrow(expect.objectContaining({ code: 'invalid_argument' }));
     expect(fake.session.onStatus).not.toHaveBeenCalled();
   });
 
-  it('create(null) rejects with bad_key', async () => {
-    expect((await rejection(AtClient.create(null as never))).code).toBe('bad_key');
+  it('create(null) rejects with invalid_argument', async () => {
+    const error = await rejection(AtClient.create(null as never));
+    expect(error.code).toBe('invalid_argument');
+    expect(error.message).toBe('AtClientOptions: must be an object');
     expect(loader).not.toHaveBeenCalled();
   });
 
-  it('create with non-object options rejects with bad_key', async () => {
+  it('create with non-object options rejects with invalid_argument', async () => {
     for (const bad of ['opts', 1, [opts]]) {
-      expect((await rejection(AtClient.create(bad as never))).code).toBe('bad_key');
+      expect((await rejection(AtClient.create(bad as never))).code).toBe('invalid_argument');
     }
     expect(loader).not.toHaveBeenCalled();
   });
@@ -455,6 +491,18 @@ describe('status', () => {
     expect(bridge.create.mock.calls.at(-1)![0].namespace).toBe('Tally');
     await client.notify({ key: 'k', sharedWith: '@bob' }, 'v');
     expect(fake.session.notify).toHaveBeenCalledWith({ key: 'k', namespace: 'tally', sharedWith: '@bob' }, 'v');
+  });
+
+  it('every closed rejection from the client says the session is closed', async () => {
+    const client = await AtClient.create(opts);
+    await client.close();
+    expect(await rejection(client.otp())).toMatchObject({ code: 'closed', message: 'the session is closed' });
+    expect(() => client.subscribe()).toThrow(
+      expect.objectContaining({ code: 'closed', message: 'the session is closed' }),
+    );
+    expect(() => client.onStatus(() => {})).toThrow(
+      expect.objectContaining({ code: 'closed', message: 'the session is closed' }),
+    );
   });
 
   it('session async methods reject with closed after close()', async () => {

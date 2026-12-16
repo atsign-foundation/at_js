@@ -109,11 +109,15 @@ function requireSecureBrowser(): void {
 /** The bridge's options for [opts]. */
 function bridgeOptions(opts: AtClientOptions): BridgeOptions {
   if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
-    throw new AtError('AtClientOptions is required', 'bad_key');
+    throw new AtError('AtClientOptions: must be an object', 'invalid_argument');
   }
-  if (!opts.namespace) throw new AtError('AtClientOptions.namespace is required', 'bad_key');
-  if (opts.keys === undefined || opts.keys === null) {
-    throw new AtError('AtClientOptions.keys is required', 'bad_key');
+  if (typeof opts.namespace !== 'string' || opts.namespace === '') {
+    throw new AtError('AtClientOptions.namespace: must be a non-empty string', 'invalid_argument');
+  }
+  const { keys } = opts;
+  const keysShapeOk = typeof keys === 'string' || (typeof keys === 'object' && keys !== null && !Array.isArray(keys));
+  if (!keysShapeOk) {
+    throw new AtError('AtClientOptions.keys: must be an .atKeys JSON object or its text', 'invalid_argument');
   }
   const options: BridgeOptions = {
     atSign: opts.atSign,
@@ -191,7 +195,7 @@ export class AtClient {
   onStatus(listener: (status: ConnectionStatus) => void): () => void {
     this.assertOpen();
     if (typeof listener !== 'function') {
-      throw new AtError('onStatus listener must be a function', 'internal');
+      throw new AtError('onStatus listener must be a function', 'invalid_argument');
     }
     try {
       const off = this.session.onStatus((status) => listener(status as ConnectionStatus));
@@ -246,7 +250,7 @@ export class AtClient {
   }
 
   private assertOpen(): void {
-    if (this.closed) throw new AtError('the client is closed', 'closed');
+    if (this.closed) throw new AtError('the session is closed', 'closed');
   }
 
   /** `bridged`, rejecting with `closed` first when the client is closed. */

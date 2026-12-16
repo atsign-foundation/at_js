@@ -15,6 +15,13 @@ Feature: A browser opens an atSign session only where it safely can
     When create is called with a rootDomain
     Then the bridge receives it unchanged
 
+  Scenario: a missing or non-string atSign rejects invalid_argument before loading the bridge
+    Given a secure page
+    When create is called with an atSign that is not a non-empty string
+    Then it rejects with AtError code invalid_argument
+    And the message names AtClientOptions.atSign
+    And the Dart bundle has not been loaded
+
   Scenario: a missing namespace rejects invalid_argument before loading the bridge
     Given a secure page
     When create is called without a namespace
@@ -33,6 +40,13 @@ Feature: A browser opens an atSign session only where it safely can
     When create is called with keys missing, null, a number, a boolean or an array
     Then it rejects with AtError code invalid_argument
     And the message names AtClientOptions.keys
+    And the Dart bundle has not been loaded
+
+  Scenario: passkey sign-in options reject invalid_argument before loading the bridge
+    Given a secure page
+    When create is called with passkey, rpId or rpName
+    Then it rejects with AtError code invalid_argument
+    And the message says passkey sign-in is not supported in v1
     And the Dart bundle has not been loaded
 
   Scenario: a non-secure context rejects unsupported
@@ -62,3 +76,9 @@ Feature: A browser opens an atSign session only where it safely can
     When create is called with the namespace Tally and the client sends a notification
     Then the bridge was opened with Tally
     And the notification key is under the namespace tally
+
+  Scenario: create lowercases the session atSign for the client but not for the bridge
+    Given a secure page
+    When create is called with the atSign @Alice and the client sends a notification
+    Then the bridge was opened with @Alice
+    And the notification key is under @alice

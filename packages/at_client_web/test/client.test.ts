@@ -132,6 +132,15 @@ describe('create', () => {
     expect(loader).not.toHaveBeenCalled();
   });
 
+  it('a missing or non-string atSign rejects invalid_argument before loading the bridge', async () => {
+    for (const bad of [undefined, null, 5, '']) {
+      const error = await rejection(AtClient.create({ ...opts, atSign: bad } as never));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toBe('AtClientOptions.atSign: must be a non-empty string');
+    }
+    expect(loader).not.toHaveBeenCalled();
+  });
+
   it('missing or mistyped keys reject invalid_argument naming keys before loading the bridge', async () => {
     for (const bad of [undefined, null, 5, true, [keys]]) {
       const error = await rejection(AtClient.create({ atSign: '@alice', namespace: 'tally', keys: bad } as never));
@@ -144,6 +153,15 @@ describe('create', () => {
   it('no window rejects unsupported', async () => {
     vi.unstubAllGlobals();
     expect((await rejection(AtClient.create(opts))).code).toBe('unsupported');
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('passkey sign-in options reject invalid_argument before loading the bridge', async () => {
+    for (const extra of [{ passkey: true }, { rpId: 'example.com' }, { rpName: 'Tally' }, { passkey: true, rpId: 'example.com', rpName: 'Tally' }]) {
+      const error = await rejection(AtClient.create({ ...opts, ...extra } as never));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toBe('passkey sign-in is not supported in v1');
+    }
     expect(loader).not.toHaveBeenCalled();
   });
 
@@ -557,6 +575,13 @@ describe('status', () => {
   it('create lowercases the namespace for the client but not for the bridge', async () => {
     const client = await AtClient.create({ ...opts, namespace: 'Tally' });
     expect(bridge.create.mock.calls.at(-1)![0].namespace).toBe('Tally');
+    await client.notify({ key: 'k', sharedWith: '@bob' }, 'v');
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'v');
+  });
+
+  it('create lowercases the session atSign for the client but not for the bridge', async () => {
+    const client = await AtClient.create({ ...opts, atSign: '@Alice' });
+    expect(bridge.create.mock.calls.at(-1)![0].atSign).toBe('@Alice');
     await client.notify({ key: 'k', sharedWith: '@bob' }, 'v');
     expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'v');
   });

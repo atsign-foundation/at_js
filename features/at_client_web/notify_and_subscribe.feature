@@ -35,3 +35,23 @@ Feature: notify sends to another atSign and subscribe delivers only genuine even
     Given an open subscription
     When the bridge reports an error and then a notification
     Then one next rejects with the error's code and the next one delivers the notification
+
+  Scenario: delivers buffered events and failures in FIFO arrival order
+    Given an open subscription
+    When an event, a stream error, and another event arrive before next()
+    Then next() yields the first event, then rejects with the error, then yields the second event
+
+  Scenario: subscribe lowercases namespace in the default regex
+    Given an open client with an uppercase namespace
+    When subscribe is called without a regex
+    Then the bridge subscribes with the escaped lowercase namespace regex
+
+  Scenario: subscribe turns notifications with malformed key parts into bad_key errors without crashing the listener
+    Given an open subscription
+    When a notification arrives without usable key parts followed by a valid notification
+    Then next() rejects with AtError code bad_key and the next next() yields the valid event
+
+  Scenario: an event's key is built from the notification's key parts and its sending atSign
+    Given an open subscription
+    When a notification arrives with key parts, a recipient, the public and cached flags or no namespace
+    Then the event's key carries the name, namespace, recipient and flags, sharedBy is the sending atSign, and a missing namespace is marked noNamespace

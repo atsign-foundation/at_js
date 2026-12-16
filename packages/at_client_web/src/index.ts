@@ -1,5 +1,5 @@
 import { AtError, toAtError, type AtErrorCode } from './error.js';
-import { keyFromParts, toBridgeKey } from './key.js';
+import { keyFromParts, toKeyText } from './key.js';
 import { openCollection, type Collection } from './collection.js';
 import {
   loadBridge,
@@ -28,7 +28,12 @@ export type {
 export interface AtClientOptions {
   /** The atSign to open, with its leading `@`. */
   atSign: string;
-  /** Required: it scopes every key this client reads and writes, and names the enrollment's app. */
+  /**
+   * Required at runtime: it scopes every key this client reads and writes, and
+   * names the enrollment's app; `bridgeOptions` rejects a missing or empty one
+   * with `invalid_argument`. Optional in the type only so callers get that
+   * named error instead of a type error.
+   */
   namespace?: string;
   /**
    * The atSign's `.atKeys` document, as its JSON text or as an object. It
@@ -50,11 +55,11 @@ export interface AtKey {
   sharedWith?: string;
   /** Defaults to the client's `namespace`. */
   namespace?: string;
-  /** A public key (`public:`); set on the keys a `subscribe` event carries. */
+  /** A public key (`public:`); set on the keys a `subscribe` event carries and refused by `notify`. */
   public?: boolean;
-  /** A key cached from another atSign (`cached:`); set on the keys a `subscribe` event carries. */
+  /** A key cached from another atSign (`cached:`); set on the keys a `subscribe` event carries and refused by `notify`. */
   cached?: boolean;
-  /** The key has no namespace; set on the keys a `subscribe` event carries. */
+  /** The key has no namespace; set on the keys a `subscribe` event carries, and honored by `notify`. */
   noNamespace?: boolean;
 }
 
@@ -154,6 +159,7 @@ export class AtClient {
   private constructor(
     private readonly session: BridgeSession,
     private readonly namespace: string,
+    private readonly atSign: string,
   ) {}
 
   /** Opens the session for [opts]: the atSign, its `.atKeys` and the namespace. */
@@ -161,7 +167,7 @@ export class AtClient {
     requireSecureBrowser();
     const options = bridgeOptions(opts);
     const session = await bridged(async () => (await loadBridge()).create(options));
-    return new AtClient(session, options.namespace.toLowerCase());
+    return new AtClient(session, options.namespace.toLowerCase(), options.atSign.toLowerCase());
   }
 
   /**
@@ -175,8 +181,7 @@ export class AtClient {
     name: string,
     options: { type: string; eventSource?: 'data' | 'notifs' | 'both'; expiration?: number },
   ): Promise<Collection<T>> {
-    return bridged(async () => {
-      this.assertOpen();
+    return this.bridgedOpen(async () => {
       const opened = await this.session.collection(name, options);
       return openCollection<T>(opened, {
         assertOpen: () => this.assertOpen(),
@@ -206,9 +211,20 @@ export class AtClient {
     }
   }
 
-  /** Sends `value` to the key's `sharedWith` atSign as a notification. */
+  /**
+   * Sends `value` to the key's `sharedWith` atSign as a notification,
+   * resolving true once it was delivered.
+   *
+   * The key is sent as atKey text, `[@recipient:]name[.namespace]@owner`:
+   * the namespace is the key's own or the session's unless `noNamespace` is
+   * set, and the owner is the key's `sharedBy` or the session's atSign. A
+   * `public` or `cached` key cannot be sent and rejects `invalid_argument`
+   * naming the flag.
+   */
   notify(key: AtKey, value: string): Promise<boolean> {
-    return this.bridgedOpen(() => this.session.notify(toBridgeKey(key, this.namespace), value));
+    return this.bridgedOpen(() =>
+      this.session.notify(toKeyText(key, this.namespace, this.atSign), value),
+    );
   }
 
   /**

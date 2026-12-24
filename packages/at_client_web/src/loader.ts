@@ -1,3 +1,4 @@
+import { AtError } from './error.js';
 import type { BridgeKeyParts } from './key.js';
 
 /** A bridge notification as the Dart side delivers it. */
@@ -107,4 +108,101 @@ export interface BridgeSession {
 /** The static the Dart bundle installs at `globalThis.__atsignAtClientWeb`. */
 export interface Bridge {
   create(options: BridgeOptions): Promise<BridgeSession>;
+}
+
+export type BridgeLoader = () => Promise<Bridge>;
+
+const bridgeGlobal = '__atsignAtClientWeb';
+const bundleLoadTimeoutMs = 60_000;
+const installTimeoutMs = 5_000;
+const installPollMs = 10;
+
+function installed(): Bridge | undefined {
+  return (globalThis as Record<string, unknown>)[bridgeGlobal] as Bridge | undefined;
+}
+
+/**
+ * Injects the dart2js bundle beside this module once per attempt and resolves
+ * with the bridge it installs; an installed bridge is reused.
+ */
+function injectBundle(): Promise<Bridge> {
+  const existing = installed();
+  if (existing) return Promise.resolve(existing);
+  if (typeof document === 'undefined') {
+    return Promise.reject(new AtError('the bridge needs a page with a document', 'unsupported'));
+  }
+  return new Promise((resolve, reject) => {
+    let script: HTMLScriptElement | undefined;
+    let settled = false;
+    let loadTimer: ReturnType<typeof setTimeout> | undefined;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (outcome: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (loadTimer !== undefined) clearTimeout(loadTimer);
+      if (pollTimer !== undefined) clearTimeout(pollTimer);
+      // `script.remove()` does not stop an in-flight script: a late `onload`
+      // must not start a poll for a load that has already ended.
+      if (script) {
+        script.onload = null;
+        script.onerror = null;
+      }
+      outcome();
+    };
+    const fail = (message: string, code: 'internal' | 'timeout') =>
+      settle(() => {
+        script?.remove();
+        reject(new AtError(message, code));
+      });
+    try {
+      script = document.createElement('script');
+      script.src = new URL('./dart/at_client.js', import.meta.url).href;
+      script.async = true;
+      loadTimer = setTimeout(
+        () => fail('the bridge bundle did not load within 60 s', 'timeout'),
+        bundleLoadTimeoutMs,
+      );
+      script.onerror = () => fail(`could not load ${script!.src}`, 'internal');
+      script.onload = () => {
+        const installDeadline = Date.now() + installTimeoutMs;
+        const poll = () => {
+          const bridge = installed();
+          if (bridge) settle(() => resolve(bridge));
+          else if (Date.now() >= installDeadline) fail(`${script!.src} did not install the bridge`, 'internal');
+          else pollTimer = setTimeout(poll, installPollMs);
+        };
+        poll();
+      };
+      document.head.appendChild(script);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      fail(`could not add the bridge script to the page: ${reason}`, 'internal');
+    }
+  });
+}
+
+let loader: BridgeLoader = injectBundle;
+let loading: Promise<Bridge> | undefined;
+
+/** The bridge, shared while the load is pending or after it succeeded; a failed load is forgotten. */
+export function loadBridge(): Promise<Bridge> {
+  if (loading) return loading;
+  let attempt: Promise<Bridge>;
+  try {
+    attempt = loader().catch((error: unknown) => {
+      // A loader set meanwhile owns `loading` now; only forget our own failure.
+      if (loading === attempt) loading = undefined;
+      throw error;
+    });
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  loading = attempt;
+  return attempt;
+}
+
+/** Replaces how the bridge loads, or restores the default, which reuses an installed bridge. */
+export function setBridgeLoader(replacement?: BridgeLoader): void {
+  loader = replacement ?? injectBundle;
+  loading = undefined;
 }

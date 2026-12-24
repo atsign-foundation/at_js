@@ -2,10 +2,33 @@
 // src/loader.ts for the bridge interfaces; it has no runtime. It pins the exported
 // surface and the bridge member lists so a signature change shows up here.
 import type * as impl from '../../dist/index.js';
+import { AtClient } from '../../dist/index.js';
 // The bridge interfaces are internal (not exported from the package entry), so the surface checks
 // below read them from the source that declares them and use ../surface-lists.ts.
 import { bridgeMembers, collectionMembers, sessionMembers } from '../surface-lists.js';
 import type { Bridge, BridgeCollection, BridgeSession } from '../../src/loader.js';
+
+declare const client: impl.AtClient;
+
+export const create: (opts: impl.AtClientOptions) => Promise<impl.AtClient> = AtClient.create;
+export const keysCreate: Promise<impl.AtClient> = AtClient.create({
+  atSign: '@alice',
+  namespace: 'tally',
+  keys: '{"@alice":{}}',
+});
+// @ts-expect-error a .atKeys document is required
+void AtClient.create({ atSign: '@alice', namespace: 'tally' });
+// @ts-expect-error atSign must start with @
+void AtClient.create({ atSign: 'alice', namespace: 'tally', keys: '{}' });
+export const status: impl.ConnectionStatus = client.status;
+export const off: () => void = client.onStatus((next: impl.ConnectionStatus) => void next);
+
+export const closed: Promise<void> = client.close();
+
+export const otp: Promise<string> = client.otp();
+export const pending: Promise<impl.PendingEnrollment[]> = client.pendingEnrollments();
+export const approved: Promise<void> = client.approve('id');
+export const denied: Promise<void> = client.deny('id');
 
 export const errorOut: Error & { code: string } = {} as impl.AtError;
 export const code: impl.AtErrorCode = 'bad_key';

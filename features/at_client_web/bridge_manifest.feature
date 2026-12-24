@@ -6,6 +6,7 @@ Feature: The error codes and bridge types match the committed bridge manifest
   AtError is the error the package reports: an Error with a code and optional
   details. The package's codes and the bridge interfaces it declares equal
   those in the committed bridge-manifest.json.
+  fetch-bridge refuses a pinned release whose manifest differs from it.
 
   Scenario: an AtError is an Error carrying its code and the details it is given
     Given a code and details with an id, an owner, a kind and failures

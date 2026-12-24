@@ -10,7 +10,7 @@ const BRIDGE_SIGNER_WORKFLOW =
   'atsign-foundation/at_client_sdk/.github/workflows/at_client_web_bridge_release.yaml';
 const BRIDGE_SOURCE_REF = 'refs/heads/trunk';
 // at_client_web-bridge-<version>: a semantic version without build metadata or leading zeros.
-const BRIDGE_TAG_PATTERN =
+export const BRIDGE_TAG_PATTERN =
   /^at_client_web-bridge-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 

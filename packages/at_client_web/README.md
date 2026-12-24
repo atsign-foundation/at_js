@@ -59,3 +59,4 @@ npm run build          # copies the bundle to dist/dart/at_client.js
 ```
 
 To build from a bundle you built yourself, set `AT_CLIENT_WEB_BUNDLE=/path/to/at_client_web.js`; the build warns that its checksum is not checked. `npm test` still needs `ci:prepare`, for the release's manifest.
+A scheduled workflow opens a pin bump pull request when a newer bridge release exists; CI then runs the full check against it.

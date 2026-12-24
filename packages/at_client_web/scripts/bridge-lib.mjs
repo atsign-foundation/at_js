@@ -1,0 +1,176 @@
+// Helpers shared by the bridge scripts in this directory.
+import { createHash } from 'node:crypto';
+import { readFileSync, rmSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+
+export const BRIDGE_REPO = 'atsign-foundation/at_client_sdk';
+export const BRIDGE_ASSET = 'at_client_web.js';
+export const BRIDGE_MANIFEST = 'bridge-manifest.json';
+const BRIDGE_SIGNER_WORKFLOW =
+  'atsign-foundation/at_client_sdk/.github/workflows/at_client_web_bridge_release.yaml';
+const BRIDGE_SOURCE_REF = 'refs/heads/trunk';
+// at_client_web-bridge-<version>: a semantic version without build metadata or leading zeros.
+const BRIDGE_TAG_PATTERN =
+  /^at_client_web-bridge-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+/** Parses bridge.ref text into `{ tag, sha256, manifestSha256 }`, or throws naming what is wrong. */
+export function parseBridgeRef(text) {
+  let ref;
+  try {
+    ref = JSON.parse(text);
+  } catch {
+    throw new Error('bridge.ref is not valid JSON');
+  }
+  if (ref === null || typeof ref !== 'object' || Array.isArray(ref)) {
+    throw new Error('bridge.ref must be a JSON object with "tag", "sha256" and "manifestSha256"');
+  }
+  if (ref.tag === 'unset') {
+    throw new Error('bridge.ref is not set: no bridge release is pinned yet; set "tag", "sha256" and "manifestSha256" in bridge.ref');
+  }
+  if (typeof ref.tag !== 'string' || !BRIDGE_TAG_PATTERN.test(ref.tag)) {
+    throw new Error('bridge.ref "tag" must match at_client_web-bridge-<version>');
+  }
+  for (const key of ['sha256', 'manifestSha256']) {
+    if (typeof ref[key] !== 'string' || !SHA256_PATTERN.test(ref[key])) {
+      throw new Error(`bridge.ref "${key}" must be 64 lowercase hex characters`);
+    }
+  }
+  return { tag: ref.tag, sha256: ref.sha256, manifestSha256: ref.manifestSha256 };
+}
+
+export function sha256Hex(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** The file's bytes; throws, after deleting it, when their sha256 is not `expected`. */
+export function verifyDownload(file, expected) {
+  const bytes = readFileSync(file);
+  const actual = sha256Hex(bytes);
+  if (actual !== expected) {
+    rmSync(file, { force: true });
+    throw new Error(`checksum mismatch for ${basename(file)}: expected ${expected}, got ${actual}`);
+  }
+  return bytes;
+}
+
+/** The bundle copy-bundle copies: AT_CLIENT_WEB_BUNDLE if set, else the fetched bridge. */
+export function resolveBundleSource({ root, env, exists }) {
+  const override = env.AT_CLIENT_WEB_BUNDLE;
+  if (override) {
+    if (!exists(override)) {
+      throw new Error(`AT_CLIENT_WEB_BUNDLE points at ${override}, which does not exist`);
+    }
+    return override;
+  }
+  const fetched = resolve(root, '.bridge', BRIDGE_ASSET);
+  if (!exists(fetched)) {
+    throw new Error(`missing ${fetched}; run \`npm run ci:prepare\` (or set AT_CLIENT_WEB_BUNDLE)`);
+  }
+  return fetched;
+}
+
+/** The `gh` arguments that check `file`'s build attestation: trunk source, hosted runners, the release workflow. */
+export function attestationArgs(file) {
+  return [
+    'attestation',
+    'verify',
+    file,
+    '-R',
+    BRIDGE_REPO,
+    '--signer-workflow',
+    BRIDGE_SIGNER_WORKFLOW,
+    '--source-ref',
+    BRIDGE_SOURCE_REF,
+    '--deny-self-hosted-runners',
+  ];
+}
+
+/**
+ * Throws unless `result` is a command result that exited 0. A timed-out call,
+ * which spawnSync reports as error.code ETIMEDOUT with a null status, throws an
+ * error with that code, naming the call and its limit.
+ */
+export function requireGhSuccess(args, result) {
+  const call = `gh ${args.join(' ')}`;
+  if (result?.error?.code === 'ETIMEDOUT') {
+    throw Object.assign(new Error(`${call} timed out after ${result.timeoutMs / 1000} s`), { code: 'ETIMEDOUT' });
+  }
+  if (result === null || typeof result !== 'object' || result.status !== 0) {
+    const status = result?.status;
+    throw new Error(`${call} failed${status === null || status === undefined ? '' : ` with status ${status}`}`);
+  }
+}
+
+const GH_MIN_VERSION = '2.49.0';
+const ATTESTATION_FLAGS = ['--source-ref', '--deny-self-hosted-runners'];
+const GH_VERSION_LINE = /^gh version (\S+)/;
+
+function ghVersionOf(stdout) {
+  const line = String(stdout ?? '').split(/\r?\n/u)[0].trim();
+  const match = GH_VERSION_LINE.exec(line);
+  return match === null ? line || 'unknown' : match[1];
+}
+
+/**
+ * Fails before any download unless `run` can reach a gh that knows the
+ * `attestation verify` command and every flag we pass it. Probes capability
+ * rather than comparing a version number, so a later gh that adds flags still
+ * passes. Returns the gh version string.
+ */
+export function checkGh(run) {
+  let version;
+  try {
+    const args = ['--version'];
+    const result = run('gh', args);
+    requireGhSuccess(args, result);
+    version = ghVersionOf(result.stdout);
+  } catch (error) {
+    if (error?.code === 'ETIMEDOUT') throw error;
+    throw new Error(`cannot run gh: install gh ${GH_MIN_VERSION} or later (https://cli.github.com)`);
+  }
+  let help;
+  try {
+    const args = ['attestation', 'verify', '--help'];
+    const result = run('gh', args);
+    requireGhSuccess(args, result);
+    help = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  } catch (error) {
+    if (error?.code === 'ETIMEDOUT') throw error;
+    throw new Error(`gh ${version} has no \`attestation\` command; upgrade to ${GH_MIN_VERSION} or later`);
+  }
+  const missing = ATTESTATION_FLAGS.filter((flag) => !help.includes(flag));
+  if (missing.length > 0) {
+    throw new Error(
+      `gh ${version} attestation verify is missing ${missing.join(', ')}; upgrade to ${GH_MIN_VERSION} or later`,
+    );
+  }
+  return version;
+}
+
+/**
+ * The bytes of the bundle to copy, checked against bridge.ref's sha256 unless
+ * AT_CLIENT_WEB_BUNDLE names it (the caller then owns what it points at).
+ */
+export function verifiedBundle({ root, env, exists }) {
+  const source = resolveBundleSource({ root, env, exists });
+  if (env.AT_CLIENT_WEB_BUNDLE) return readFileSync(source);
+  const ref = parseBridgeRef(readFileSync(resolve(root, 'bridge.ref'), 'utf8'));
+  return verifyDownload(source, ref.sha256);
+}
+
+const TRAILING_SOURCE_MAP_COMMENT =
+  /(?:^|\r?\n)[ \t]*\/\/#[ \t]*sourceMappingURL=[^\r\n]*(?:\r?\n)*[ \t]*$/u;
+
+/**
+ * Drops a trailing `//# sourceMappingURL=...` line and returns the rest with
+ * exactly one trailing newline. The release ships no map and copy-bundle
+ * renames the file, so the comment would only point at a missing map. Text
+ * whose last non-empty line is not such a comment is returned unchanged.
+ */
+export function stripSourceMapComment(text) {
+  const match = TRAILING_SOURCE_MAP_COMMENT.exec(text);
+  if (match === null) return text;
+  const body = text.slice(0, match.index);
+  return body === '' ? '' : `${body}\n`;
+}

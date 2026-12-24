@@ -1,4 +1,5 @@
 import {
+  execFileSync,
   spawnSync,
 } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,6 +11,7 @@ import {
   BRIDGE_REPO,
   BRIDGE_SIGNER_WORKFLOW,
   BRIDGE_SOURCE_REF,
+  BRIDGE_TAG_PATTERN,
   assertManifestMatches,
   attestationArgs,
   checkGh,
@@ -85,6 +87,74 @@ describe('parseBridgeRef', () => {
       );
     }
   });
+});
+
+// The same pattern is written three times (JS, jq and bash in the bump workflow):
+// one accept/reject table is run against every copy.
+describe('bridge tag patterns', () => {
+  const workflow = readFileSync(
+    new URL('../../../.github/workflows/at_client_web_bridge_bump.yaml', import.meta.url),
+    'utf8',
+  );
+  const jqPatterns = [...workflow.matchAll(/test\("(\^at_client_web-bridge-[^"]*\$)"\)/g)].map((m) => m[1]);
+  const bashPatterns = [...workflow.matchAll(/=~ (\^at_client_web-bridge-\S*\$) \]\]/g)].map((m) => m[1]);
+  const repoValues = [...workflow.matchAll(/^\s+BRIDGE_REPO: (\S+)$/gm)].map((m) => m[1]);
+  const accepted = [
+    'at_client_web-bridge-0.1.0',
+    'at_client_web-bridge-10.20.30',
+    'at_client_web-bridge-1.2.3-rc.1',
+    'at_client_web-bridge-1.0.0-0',
+  ];
+  const rejected = [
+    'at_client_web-bridge-0123456789ab',
+    'at_client_web-bridge-553e876f7cf1',
+    'at_client_web-bridge-0.1',
+    'at_client_web-bridge-v0.1.0',
+    'at_client_web-bridge-0.1.0+1',
+    'at_client_web-bridge-01.2.3',
+    'at_client_web-bridge-0.1.0x ',
+    'at_client_web-bridge-0.1.0-',
+    'at_client_web-bridge-1.0.0-.rc',
+    'AT_CLIENT_WEB-bridge-0.1.0',
+    'at_client_web-bridge-wasm-0.1.0',
+    'x-at_client_web-bridge-0.1.0',
+  ];
+  const run = (cmd: string, args: string[]): boolean => {
+    try {
+      execFileSync(cmd, args, { stdio: 'ignore' });
+      return true;
+    } catch (err) {
+      if ((err as { status?: number | null }).status === 1) return false;
+      throw err;
+    }
+  };
+  const copies: Record<string, (tag: string) => boolean> = {
+    mjs: (t) => BRIDGE_TAG_PATTERN.test(t),
+    jq: (t) => run('jq', ['-n', '-e', '--arg', 't', t, `$t | test("${jqPatterns[0] ?? ''}")`]),
+    bash: (t) => run('bash', ['-c', 're=$1; [[ $2 =~ $re ]]', '_', bashPatterns[0] ?? '', t]),
+  };
+
+  it('finds exactly one jq and one bash tag pattern in the workflow', () => {
+    expect(jqPatterns).toHaveLength(1);
+    expect(bashPatterns).toHaveLength(1);
+    expect(repoValues).toEqual([BRIDGE_REPO]);
+  });
+
+  for (const [name, matches] of Object.entries(copies)) {
+    it(`the mjs, jq and bash tag patterns accept and reject the same tags: ${name}`, (ctx) => {
+      const compare = (t: string): boolean => {
+        try {
+          return matches(t);
+        } catch (err) {
+          if ((err as { code?: string }).code !== 'ENOENT') throw err;
+          if (process.env.CI) throw new Error(`${name} is not installed`);
+          return ctx.skip(`${name} is not installed`);
+        }
+      };
+      for (const t of accepted) expect(compare(t), `${name} accepts ${JSON.stringify(t)}`).toBe(true);
+      for (const t of rejected) expect(compare(t), `${name} rejects ${JSON.stringify(t)}`).toBe(false);
+    });
+  }
 });
 
 describe('verifyDownload', () => {

@@ -1,6 +1,213 @@
 import {
   AtError,
+  toAtError,
 } from './error.js';
+import {
+  loadBridge,
+  type BridgeEnrollment,
+  type BridgeOptions,
+  type BridgeSession,
+} from './loader.js';
 
 export { AtError };
 export type { AtErrorCode, AtErrorDetails, AtErrorFailure, CollectionErrorCode } from './error.js';
+
+/** What `AtClient.create` takes to name the atSign, its keys and its scope. */
+export interface AtClientOptions {
+  /**
+   * The atSign to open, such as `@alice`. Must start with `@`, have more than
+   * that one character, and contain no whitespace or `:`; anything else is
+   * rejected with `invalid_argument` naming `AtClientOptions.atSign`. Passed
+   * to the bridge unchanged, not normalised here.
+   */
+  atSign: `@${string}`;
+  /**
+   * Required at runtime: the namespace the session works in. The bridge
+   * lower-cases it, and it may hold only letters, digits and _. `create` rejects
+   * a missing or empty one with `invalid_argument`. Optional in the type only
+   * so callers get that named error instead of a type error.
+   */
+  namespace?: string;
+  /**
+   * The atSign's `.atKeys` document, as its JSON text or as an object. It
+   * must be the plain document: a keys file whose fields are encrypted
+   * with the atSign's self-encryption key is not readable in a browser.
+   */
+  keys: string | Record<string, unknown>;
+  /** The atDirectory to look atSigns up at, `host` or `host:port` (port 64 by default); `root.atsign.org` when left out. */
+  rootDomain?: string;
+}
+
+/** An enrollment request awaiting `approve` or `deny`. */
+export interface PendingEnrollment {
+  /** The id to pass to `approve` or `deny`. */
+  id: string;
+  /** The app the requesting device enrolls for. */
+  appName: string;
+  /** The name the requesting device gave itself. */
+  deviceName: string;
+  /** Each requested namespace with its access, `r` or `rw`. */
+  namespaces: Record<string, string>;
+}
+
+/** Maps a rejected or thrown bridge failure to an `AtError`. */
+async function bridged<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    throw toAtError(error);
+  }
+}
+
+type Page = { isSecureContext?: boolean };
+
+function page(): Page | undefined {
+  return (globalThis as { window?: Page }).window;
+}
+
+/** Refuses anything but a secure browser page. */
+function requireSecureBrowser(): void {
+  const current = page();
+  if (current === undefined) throw new AtError('AtClient runs in browsers only', 'unsupported');
+  if (current.isSecureContext !== true) {
+    throw new AtError('AtClient needs a secure context (HTTPS)', 'unsupported');
+  }
+}
+
+/** [value] when it is a non-empty string; throws `invalid_argument` with [message] otherwise. */
+function requireString(value: unknown, message: string): string {
+  if (typeof value !== 'string' || value === '') throw new AtError(message, 'invalid_argument');
+  return value;
+}
+
+/** The bridge's options for [opts]. */
+function bridgeOptions(opts: AtClientOptions): BridgeOptions {
+  if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new AtError('AtClientOptions: must be an object', 'invalid_argument');
+  }
+  for (const field of ['passkey', 'rpId', 'rpName'] as const) {
+    if (field in opts) throw new AtError('passkey sign-in is not supported in v1', 'invalid_argument');
+  }
+  const atSign = requireString(opts.atSign, 'AtClientOptions.atSign: must be a non-empty string');
+  if (!atSign.startsWith('@') || atSign.length < 2 || /[\s:]/.test(atSign)) {
+    throw new AtError(
+      "AtClientOptions.atSign: must start with @ and contain no whitespace or ':'",
+      'invalid_argument',
+    );
+  }
+  const namespace = requireString(
+    opts.namespace,
+    'AtClientOptions.namespace: must be a non-empty string',
+  );
+  const { keys } = opts;
+  const keysShapeOk = typeof keys === 'string' || (typeof keys === 'object' && keys !== null && !Array.isArray(keys));
+  if (!keysShapeOk) {
+    throw new AtError('AtClientOptions.keys: must be an .atKeys JSON object or its text', 'invalid_argument');
+  }
+  const options: BridgeOptions = { atSign, namespace, keys };
+  if (opts.rootDomain !== undefined) options.rootDomain = opts.rootDomain;
+  return options;
+}
+
+/** Where the client's connection to its atServer is. */
+export type ConnectionStatus =
+  /** Not connected yet. */
+  | 'connecting'
+  | 'connected'
+  /** The browser is offline. */
+  | 'waiting:network'
+  /** The browser is online and the atServer is not reachable. */
+  | 'waiting:server'
+  /** The atServer refused this client's keys. */
+  | 'waiting:auth';
+
+/**
+ * An open session on one atSign. Obtain one from `create`. A promise-returning
+ * call rejects with `AtError`; `onStatus` throws one synchronously; `status` is a plain getter.
+ */
+export class AtClient {
+  private closed = false;
+  private closing?: Promise<void>;
+
+  private constructor(
+    private readonly session: BridgeSession,
+  ) {}
+
+  /** Opens the session for [opts]: the atSign, its `.atKeys` and the namespace. Call `close()` when done with it. */
+  static async create(opts: AtClientOptions): Promise<AtClient> {
+    requireSecureBrowser();
+    const options = bridgeOptions(opts);
+    const session = await bridged(async () => (await loadBridge()).create(options));
+    return new AtClient(
+      session,
+    );
+  }
+
+  /** The connection status now; the latest change wins. */
+  get status(): ConnectionStatus {
+    return this.session.status() as ConnectionStatus;
+  }
+
+  /** Calls [listener] with each later change of `status`; returns the function that stops it. Throws `AtError('closed')` after `close()`. */
+  onStatus(listener: (status: ConnectionStatus) => void): () => void {
+    this.assertOpen();
+    if (typeof listener !== 'function') {
+      throw new AtError('onStatus listener must be a function', 'invalid_argument');
+    }
+    try {
+      const off = this.session.onStatus((status) => listener(status as ConnectionStatus));
+      if (typeof off !== 'function') throw off;
+      return off;
+    } catch (error) {
+      throw toAtError(error);
+    }
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new AtError('the session is closed', 'closed');
+  }
+
+  /** `bridged`, rejecting with `closed` first when the client is closed. */
+  private bridgedOpen<R>(call: () => Promise<R>): Promise<R> {
+    return bridged(() => {
+      this.assertOpen();
+      return call();
+    });
+  }
+
+  /** A one-time code a new device quotes to ask for enrollment. Needs `__manage`. */
+  otp(): Promise<string> {
+    return this.bridgedOpen(() => this.session.otp());
+  }
+
+  /** The enrollment requests awaiting a decision. Needs `__manage`. */
+  pendingEnrollments(): Promise<PendingEnrollment[]> {
+    return this.bridgedOpen(async () =>
+      (await this.session.pendingEnrollments()).map((e: BridgeEnrollment) => ({ ...e })),
+    );
+  }
+
+  /** Approves the pending request [id] for what it asked for. Needs `__manage`. */
+  async approve(id: string): Promise<void> {
+    await this.bridgedOpen(() => this.session.approve(id));
+  }
+
+  /** Denies the pending request [id]. Needs `__manage`. */
+  async deny(id: string): Promise<void> {
+    await this.bridgedOpen(() => this.session.deny(id));
+  }
+
+  /**
+   * Closes the session once and returns the same promise to every call, so a
+   * failed close keeps rejecting.
+   */
+  close(): Promise<void> {
+    if (this.closing === undefined) {
+      this.closed = true;
+      this.closing = bridged(async () => {
+        await this.session.close();
+      });
+    }
+    return this.closing;
+  }
+}

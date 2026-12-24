@@ -25,3 +25,4 @@ npm run build          # copies the bundle to dist/dart/at_client.js
 ```
 
 To use a bundle you built yourself, set `AT_CLIENT_WEB_BUNDLE=/path/to/at_client_web.js` instead of running `ci:prepare`.
+A scheduled workflow opens a pin bump pull request when a newer bridge release exists; CI then runs the full check against it.

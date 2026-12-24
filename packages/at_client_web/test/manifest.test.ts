@@ -5,6 +5,7 @@
  * package's own codes and bridge member names with it. They read it as JSON
  * text, not as a module: tsconfig has no `resolveJsonModule`, and the copy must
  * stay byte-equal to the release asset.
+ * `fetch-bridge` refuses a release whose manifest differs from it.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

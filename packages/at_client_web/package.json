@@ -20,7 +20,9 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.build.json && tsc -p test/types/tsconfig.json",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-bundle.mjs",
+    "ci:prepare": "node scripts/fetch-bridge.mjs"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

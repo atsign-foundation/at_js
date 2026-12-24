@@ -42,6 +42,9 @@ void client.notify({ key: 'k', sharedWith: '@b', public: true }, 'v');
 void client.notify({ key: 'k', sharedWith: '@b', cached: true }, 'v');
 // @ts-expect-error sharedWith must start with @
 void client.notify({ key: 'k', sharedWith: 'b' }, 'v');
+export const publicKey: impl.AtKey = { key: 'k', sharedWith: '@b', public: true };
+export const cachedKey: impl.AtKey = { key: 'k', sharedWith: '@b', cached: true };
+export const events: AsyncIterable<impl.AtEvent> = client.subscribe('regex');
 export const closed: Promise<void> = client.close();
 
 export const otp: Promise<string> = client.otp();
@@ -75,6 +78,18 @@ void AtClient.onboard;
 void AtClient.enroll;
 // @ts-expect-error no prf probe
 void AtClient.prfSupported;
+
+type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+export const eventValue: Equals<impl.AtEvent['value'], string | undefined> = true;
+export const atKeyName: Equals<impl.AtKey['key'], string> = true;
+export const eventOperation: Equals<impl.AtEvent['operation'], 'update' | 'delete'> = true;
+export const eventFrom: Equals<impl.AtEvent['from'], string> = true;
+export const eventKey: Equals<impl.AtEvent['key'], impl.AtKey> = true;
+export const subscribeArg: Equals<Parameters<impl.AtClient['subscribe']>[0], string | undefined> = true;
+export const subscribeReturn: Equals<ReturnType<impl.AtClient['subscribe']>, AsyncIterable<impl.AtEvent>> = true;
+// @ts-expect-error a notification value is a string
+export const binaryValue: impl.AtEvent = { operation: 'update', from: '@a', key: { key: 'k' }, value: new Uint8Array() };
 
 // Each interface must have no member beyond its list in ../surface-lists.ts;
 // together with the `satisfies` lists there, which reject a listed name the

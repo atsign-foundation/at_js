@@ -1,5 +1,6 @@
 import { AtError } from './error.js';
 import type {
+  AtKey,
   NotifyKey,
 } from './index.js';
 
@@ -93,4 +94,29 @@ export interface BridgeKeyParts {
   sharedBy: string;
   isPublic: boolean;
   isCached: boolean;
+}
+
+/**
+ * The `AtKey` a notification's [parts] name, owned by [from]. A key with no
+ * namespace is marked `noNamespace`; the `public` and `cached` flags are kept.
+ * Throws `AtError` `bad_key` unless `name` is a non-empty string and
+ * `namespace` and `sharedWith` are each a non-empty string or null.
+ */
+export function keyFromParts(parts: BridgeKeyParts, from: string): AtKey {
+  const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+  const optional = (value: unknown): value is string | null => value === null || text(value);
+  if (
+    typeof parts !== 'object' || parts === null ||
+    !text(parts.name) || !optional(parts.namespace) || !optional(parts.sharedWith)
+  ) {
+    throw new AtError('notification keyParts: missing or malformed', 'bad_key');
+  }
+  const key: AtKey = { key: parts.name };
+  if (parts.namespace === null) key.noNamespace = true;
+  else key.namespace = parts.namespace;
+  if (parts.sharedWith !== null) key.sharedWith = parts.sharedWith;
+  key.sharedBy = from;
+  if (parts.isPublic === true) key.public = true;
+  if (parts.isCached === true) key.cached = true;
+  return key;
 }

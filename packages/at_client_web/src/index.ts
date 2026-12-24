@@ -3,14 +3,17 @@ import {
   toAtError,
 } from './error.js';
 import {
+  keyFromParts,
   toKeyText,
 } from './key.js';
 import {
   loadBridge,
   type BridgeEnrollment,
+  type BridgeNotification,
   type BridgeOptions,
   type BridgeSession,
 } from './loader.js';
+import { EventQueue } from './subscription.js';
 
 export { AtError };
 export type { AtErrorCode, AtErrorDetails, AtErrorFailure, CollectionErrorCode } from './error.js';
@@ -42,10 +45,29 @@ export interface AtClientOptions {
   rootDomain?: string;
 }
 
+/** A key as a `subscribe` event carries it, built from the notification's key parts and its verified sender. */
+export interface AtKey {
+  /** The key's name, without namespace or atSigns. */
+  key: string;
+  /** The atSign that owns the key: the verified sender. Set on every event. */
+  sharedBy?: string;
+  /** The atSign the key is shared with; absent for a public key; a key kept to oneself may omit it or name the owner. */
+  sharedWith?: string;
+  /** The key's namespace; absent when `noNamespace` is true. */
+  namespace?: string;
+  /** A public key (`public:`). */
+  public?: boolean;
+  /** A key cached from another atSign (`cached:`). */
+  cached?: boolean;
+  /** The key has no namespace; `namespace` is absent when this is true. */
+  noNamespace?: boolean;
+}
+
 /**
  * What `notify` sends: a `sharedWith` atSign and the key to send it, with no
  * `sharedBy`, `public` or `cached` field. The owner is always the session
  * atSign.
+ * `AtKey` is what a `subscribe` event carries.
  */
 export interface NotifyKey {
   /** The key's name: no `@`, `:`, whitespace or ASCII control character, and no leading or trailing `.`. */
@@ -56,6 +78,27 @@ export interface NotifyKey {
   namespace?: string;
   /** Send the key with no namespace; a `namespace` beside it is ignored. A dotted name's last segment is then read as the namespace. */
   noNamespace?: true;
+}
+
+/** One notification delivered to a `subscribe` iterator. */
+export interface AtEvent {
+  /** What happened to the key. */
+  operation: 'update' | 'delete';
+  /**
+   * The verified sender, in `@name` form; the authority for the key's owner.
+   * It is set from the authenticated sender, not from the key text.
+   */
+  from: string;
+  /**
+   * The key that changed, built from the notification's key parts; its owner
+   * is the verified sender.
+   */
+  key: AtKey;
+  /**
+   * The new value; absent when the notification carries none. It is a string:
+   * these are the values the pinned bridge emits.
+   */
+  value?: string;
 }
 
 /** An enrollment request awaiting `approve` or `deny`. */
@@ -144,8 +187,13 @@ export type ConnectionStatus =
 /**
  * An open session on one atSign. Obtain one from `create`. A promise-returning
  * call rejects with `AtError`; `onStatus` throws one synchronously; `status` is a plain getter.
+ * `subscribe` throws one synchronously.
+ *
+ * Notifications sent while this page is closed or reloading are never
+ * delivered to it.
  */
 export class AtClient {
+  private readonly streams = new Set<{ end(): void }>();
   private closed = false;
   private closing?: Promise<void>;
 
@@ -213,6 +261,53 @@ export class AtClient {
     );
   }
 
+  /**
+   * Real-time notification subscription via AsyncIterable. Registers when
+   * called, buffers up to 4096 events and stream errors and unsubscribes when
+   * the loop is left by `break`, `return` or a throw in its body, when
+   * `return()` is called, or when the client closes; a stream error
+   * thrown out of a `for await` loop does not end the subscription, and
+   * `close()` does. On overflow the subscription ends, buffered events are
+   * discarded, and `next()` rejects with `AtError('overflow')`; subscribe
+   * again. An error on the notification stream rejects one `next()` and the
+   * stream carries on. A notification without a verified `@atSign` sender is
+   * not delivered. Without `regex` it matches the client's namespace,
+   * lowercased; an empty regex is passed through and matches every namespace.
+   * Throws `AtError('closed')` after `close()`.
+   */
+  subscribe(regex?: string): AsyncIterable<AtEvent> {
+    this.assertOpen();
+    let unsubscribe: (() => void) | undefined;
+    const queue: EventQueue<AtEvent> = new EventQueue(() => {
+      this.streams.delete(queue);
+      try {
+        unsubscribe?.();
+      } catch {
+        // The stream has already ended, so a failing unsubscribe cannot undo it.
+      }
+    });
+    try {
+      const subscribed = this.session.subscribe(
+        regex ?? `\\.${this.namespace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@`,
+        (notification) => {
+          try {
+            const event = this.event(notification);
+            if (event !== undefined) queue.push(event);
+          } catch (error) {
+            queue.fail(toAtError(error));
+          }
+        },
+        (error) => queue.fail(toAtError(error)),
+      );
+      if (typeof subscribed !== 'function') throw subscribed;
+      unsubscribe = subscribed;
+    } catch (error) {
+      throw toAtError(error);
+    }
+    this.streams.add(queue);
+    return queue;
+  }
+
   private assertOpen(): void {
     if (this.closed) throw new AtError('the session is closed', 'closed');
   }
@@ -250,14 +345,30 @@ export class AtClient {
   /**
    * Closes the session once and returns the same promise to every call, so a
    * failed close keeps rejecting.
+   * It also ends every open `subscribe` iterator once.
    */
   close(): Promise<void> {
     if (this.closing === undefined) {
       this.closed = true;
+      for (const stream of [...this.streams]) stream.end();
       this.closing = bridged(async () => {
         await this.session.close();
       });
     }
     return this.closing;
+  }
+
+  private event(notification: BridgeNotification): AtEvent | undefined {
+    const from = notification.from;
+    if (typeof from !== 'string' || from.length <= 1 || !from.startsWith('@')) return undefined;
+    const event: AtEvent = {
+      operation: notification.operation,
+      from: notification.from,
+      key: keyFromParts(notification.keyParts, notification.from),
+    };
+    if (notification.value !== null && notification.value !== undefined) {
+      event.value = notification.value;
+    }
+    return event;
   }
 }

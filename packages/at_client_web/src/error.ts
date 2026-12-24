@@ -18,6 +18,7 @@ export type CollectionErrorCode =
  * The codes an `AtError` carries; apps branch on these, never on message text.
  * The set is open: a later release may add codes, so handle a code you do not list
  * with a default branch.
+ * A code this release does not know is reported as `internal`.
  */
 export type AtErrorCode =
   /** The atServer refused this enrollment's PKAM login. */
@@ -26,18 +27,20 @@ export type AtErrorCode =
    * The session did not come online.
    */
   | 'offline'
-  /** A transport or atServer wait expired. */
+  /** A wait expired: the bridge bundle load. */
   | 'timeout'
   /** Sending the notification failed. */
   | 'notify_failed'
   /** The enrollment is not complete; it is pending approval. */
   | 'onboarding_incomplete'
   /**
-   * The enrollment request was denied.
+   * The enrollment did not complete: it was denied, the id is not pending, the
+   * atServer refused the call, or it failed locally.
    */
   | 'enrollment_denied'
   /**
    * A decision on this enrollment id is already in flight; nothing was sent.
+   * `approve` and `deny` reject with it.
    */
   | 'enrollment_in_flight'
   /** Approval succeeded on the atServer, but conveying the keys failed. */
@@ -48,7 +51,7 @@ export type AtErrorCode =
   | 'unsupported'
   /** The browser storage failed. */
   | 'storage_failed'
-  /** The atSign is already open: in this page, or in another tab or window. */
+  /** The atSign is already open as this enrollment in this page, or its store is held by another client. */
   | 'already_open'
   /** Any failure with no code of its own. */
   | 'internal'
@@ -64,6 +67,36 @@ export type AtErrorCode =
    */
   | 'overflow'
   | CollectionErrorCode;
+
+const codes: ReadonlySet<string> = new Set<AtErrorCode>([
+  'pkam_refused',
+  'offline',
+  'timeout',
+  'notify_failed',
+  'onboarding_incomplete',
+  'enrollment_denied',
+  'enrollment_in_flight',
+  'enrollment_conveyance_failed',
+  'closed',
+  'unsupported',
+  'storage_failed',
+  'already_open',
+  'internal',
+  'bad_key',
+  'invalid_argument',
+  'overflow',
+  'COLLECTION_INVALID_ARGUMENT',
+  'COLLECTION_ITEM_NOT_FOUND',
+  'COLLECTION_ITEM_NOT_OWNER',
+  'COLLECTION_ITEM_ALREADY_EXISTS',
+  'COLLECTION_ITEM_HAS_SUB_ITEMS',
+  'COLLECTION_ITEM_UNREADABLE',
+  'COLLECTION_ITEM_TOO_DEEP',
+  'COLLECTION_TYPE_MISMATCH',
+  'COLLECTION_ITEM_WRONG_TYPE',
+  'COLLECTION_PARTIAL_FAILURE',
+  'COLLECTION_FAILED',
+]);
 
 /** One key-level write that failed. */
 export interface AtErrorFailure {
@@ -101,4 +134,33 @@ export class AtError extends Error implements AtErrorDetails {
     if (details.kind !== undefined) this.kind = details.kind;
     if (details.failures !== undefined) this.failures = details.failures;
   }
+}
+
+function details(reason: Record<string, unknown>): AtErrorDetails {
+  const found: AtErrorDetails = {};
+  if (typeof reason.id === 'string') found.id = reason.id;
+  if (typeof reason.owner === 'string') found.owner = reason.owner;
+  if (typeof reason.kind === 'string') found.kind = reason.kind;
+  if (Array.isArray(reason.failures)) {
+    found.failures = reason.failures.map((f) => ({ ...(f as AtErrorFailure) }));
+  }
+  return found;
+}
+
+/**
+ * The `AtError` for whatever a bridge call rejected or threw: a `{code,
+ * message}` object keeps its code when it is a known one; anything else is
+ * `internal`.
+ */
+export function toAtError(reason: unknown): AtError {
+  if (reason instanceof AtError) return reason;
+  if (typeof reason === 'object' && reason !== null) {
+    const { code, message } = reason as { code?: unknown; message?: unknown };
+    const text = typeof message === 'string' ? message : String(reason);
+    if (typeof code === 'string' && codes.has(code)) {
+      return new AtError(text, code as AtErrorCode, details(reason as Record<string, unknown>));
+    }
+    return new AtError(text, 'internal');
+  }
+  return new AtError(String(reason), 'internal');
 }

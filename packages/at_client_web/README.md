@@ -4,14 +4,90 @@
 
 atPlatform client for browsers.
 
+- Open a session from an atSign's `.atKeys` document and follow the connection status.
+
 ## Install
 
 The package is not yet published to npm. Build it from this repository (see [Development](#development)).
 
 The package is ESM and ships its own types. Its dart2js bundle sits at `dist/dart/at_client.js` and is injected as a script when no bridge is installed yet, so `dist/` must be served beside the module.
 
+## Quickstart
+
+```ts
+import { AtClient } from '@atsign-foundation/at_client_web';
+
+const client = await AtClient.create({
+  atSign: '@alice',
+  namespace: 'myapp',
+  keys: atKeysDocument, // the .atKeys JSON, as a string or a parsed object
+});
+
+client.onStatus((status) => console.log(status));
+
+await client.close();
+```
+
+| Option | Meaning |
+|---|---|
+| `atSign` | The atSign the keys belong to. Must start with `@`, with no whitespace or `:`; passed to the bridge unchanged, not normalised by JS |
+| `namespace` | Required. The namespace the session works in. The bridge lower-cases it; it may hold only letters, digits and _ |
+| `keys` | Required. The `.atKeys` document |
+| `rootDomain` | Optional `host[:port]` of the root server. Passed through unchanged; default `root.atsign.org` |
+
+## Closing
+
+| Call | Resolves |
+|---|---|
+| `close()` | nothing. Closes the bridge session once; every call — concurrent or later, success or failure — returns the same promise, so a close that failed keeps rejecting instead of reporting success |
+
+## Connection status
+
+`client.status` is the latest state; `client.onStatus(cb)` reports each change and returns an `off` function. A listener that is not a function throws `AtError('invalid_argument')` synchronously and registers nothing.
+
+| State | Meaning |
+|---|---|
+| `connecting` | Opening the connection |
+| `connected` | Online |
+| `waiting:network` | The browser is offline |
+| `waiting:server` | The atServer cannot be reached |
+| `waiting:auth` | The atServer refused the login |
+
+The client reconnects by itself; there is no `retry()`.
+
+## Pairing
+
+On a session opened with the atSign's primary keys, or with an enrollment holding `__manage` (rw): `otp()`, `pendingEnrollments()`, `approve(id)`, `deny(id)`. They reject `unsupported` otherwise; an id that is not pending rejects `enrollment_denied`.
+
+## Errors
+
+A call returning a promise rejects with an `AtError`; `onStatus` throws one synchronously, and `status` is a plain getter. Branch on `error.code`, never on the message.
+
+The set of codes is open: a later release may add codes. Give every `switch` or `if` chain on `error.code` a default branch for codes it does not list. A code this release does not know is reported as `internal`.
+
+| `code` | Meaning |
+|---|---|
+| `pkam_refused` | The atServer refused this enrollment's login |
+| `offline` | The client did not come online |
+| `timeout` | The bridge bundle did not download and install within 60 s. On that expiry the script is removed and the next `create` loads the bundle again |
+| `onboarding_incomplete` | The enrollment started but did not finish |
+| `enrollment_denied` | The enrollment did not complete: it was denied, the id is not pending, the atServer refused the call, or it failed locally |
+| `enrollment_in_flight` | `approve` or `deny` named an id whose decision is already in flight; nothing was sent |
+| `enrollment_conveyance_failed` | Approval succeeded on the atServer, but conveying the keys failed |
+| `closed` | The client is closed; the message is `the session is closed` |
+| `unsupported` | Not a browser, not a secure context, a pairing call without `__manage`, or a key type the bridge cannot use at `create` |
+| `storage_failed` | The browser storage failed |
+| `already_open` | The atSign is already open as this enrollment in this page, or its store is held by another client |
+| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document |
+| `invalid_argument` | A caller mistake: a malformed argument or `atSign`, `create`'s options being `null` or not an object, the passkey options, a missing or invalid `namespace`, or missing or mistyped `keys`. The message names the parameter or field, never its value |
+| `internal` | Anything else, including a bundle that could not be fetched or did not install the bridge |
+
+After `close`, `onStatus` throws `AtError('closed')` synchronously and `otp`, `pendingEnrollments`, `approve` and `deny` reject with `AtError('closed')`. `close()` returns the same promise, and `status` still returns the last state.
+
 ## Requirements
 
+- **A secure context.** HTTPS (or `localhost`). `create` outside one rejects `unsupported`, as does any non-browser runtime.
+- **A strict CSP works.** The bundle is plain JavaScript (compiled with dart2js): it needs no `'wasm-unsafe-eval'` and no `'unsafe-eval'`. `script-src 'self'` serves the bundle from your origin; `connect-src` must allow `https:` and `wss:` because the atServer's host comes from a root lookup at run time.
 - **One bridge per page.** The bundle installs a single bridge on the page's global object and the package reuses it, so any script on the page can reach it. Do not run untrusted script on that page.
 - **The bundle loads relative to the module URL.** `dist/dart/at_client.js` is injected by a `<script>` whose URL is resolved from `import.meta.url`, so it must stay beside `dist/index.js`. Vite pre-bundles dependencies and would move the module away from it; exclude the package:
 
@@ -21,6 +97,13 @@ The package is ESM and ships its own types. Its dart2js bundle sits at `dist/dar
     optimizeDeps: { exclude: ['@atsign-foundation/at_client_web'] },
   });
   ```
+
+## Limits in this alpha
+
+- Keys come from a `.atKeys` document: the plaintext JSON, or the flat shape of the key fields. Documents whose key fields are self-encrypted are not decrypted in the browser.
+- The connection status is classified when the connection changes state. The bridge listens to the browser online/offline events and emits when the status they give differs from the last one.
+- No passkey sign-in, onboarding or enrollment of new browsers.
+- Browser only; there is no Node runtime.
 
 ## API reference
 

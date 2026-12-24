@@ -1,16 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AtClient,
+  AtError,
   type NotifyKey,
 } from '../src/index.js';
+import { MAX_BUFFERED_EVENTS } from '../src/subscription.js';
 import { setBridgeLoader, type Bridge, type BridgeOptions, type BridgeSession } from '../src/loader.js';
 import { rejection } from './rejection.js';
 
+type Listener = (payload: unknown) => void;
+
 function fakeSession() {
+  const listeners: Listener[] = [];
+  const errorSinks: Listener[] = [];
   const statusListeners: Array<(status: string) => void> = [];
+  const unsubscribe = vi.fn();
   const stopStatus = vi.fn();
   const session = {
     notify: vi.fn(async () => true),
+    subscribe: vi.fn((_regex: string, listener: Listener, onError?: Listener) => {
+      listeners.push(listener);
+      if (onError) errorSinks.push(onError);
+      return unsubscribe;
+    }),
     status: vi.fn(() => 'connecting'),
     onStatus: vi.fn((listener: (status: string) => void) => {
       statusListeners.push(listener);
@@ -24,7 +36,10 @@ function fakeSession() {
   };
   return {
     session,
+    listeners,
+    errorSinks,
     statusListeners,
+    unsubscribe,
     stopStatus,
   };
 }
@@ -232,6 +247,14 @@ describe('error mapping', () => {
     });
   });
 
+  it('maps invalid_argument through unchanged', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.subscribe.mockReturnValueOnce({ code: 'invalid_argument', message: 'regex: must be a string' } as never);
+    expect(() => client.subscribe('x')).toThrow(
+      expect.objectContaining({ name: 'AtError', code: 'invalid_argument', message: 'regex: must be a string' }),
+    );
+  });
+
   it('maps enrollment_in_flight through unchanged', async () => {
     const client = await AtClient.create(opts);
     fake.session.deny.mockRejectedValueOnce({
@@ -435,6 +458,278 @@ describe('pairing', () => {
   });
 });
 
+const noteFromBob = {
+  key: 'note.tally@bob',
+  keyParts: { name: 'note', namespace: 'tally', sharedWith: null, sharedBy: '@bob', isPublic: false, isCached: false },
+};
+const payload = (over: Record<string, unknown> = {}) => ({
+  id: 'n1',
+  from: '@alice',
+  key: '@alice:rpc.req.1.tally@alice',
+  keyParts: { name: 'rpc.req.1', namespace: 'tally', sharedWith: '@alice', sharedBy: '@alice', isPublic: false, isCached: false },
+  value: 'ping',
+  epochMillis: 1,
+  operation: 'update',
+  ...over,
+});
+
+describe('subscribe', () => {
+  it('a failed subscribe surfaces its code as an AtError', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.subscribe.mockReturnValueOnce({ code: 'closed', message: 'the session is closed' } as never);
+    expect(() => client.subscribe()).toThrow(expect.objectContaining({ name: 'AtError', code: 'closed' }));
+  });
+
+  it('throws the AtError of a {code, message} the bridge throws', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.subscribe.mockImplementationOnce(() => {
+      throw { code: 'closed', message: 'the session is closed' };
+    });
+    expect(() => client.subscribe()).toThrow(expect.objectContaining({ code: 'closed' }));
+  });
+
+  it('registers on the bridge at call time, not at the first next()', async () => {
+    const client = await AtClient.create(opts);
+    client.subscribe('rpc');
+    expect(fake.session.subscribe).toHaveBeenCalledTimes(1);
+    expect(fake.session.subscribe.mock.calls[0]![0]).toBe('rpc');
+  });
+
+  it('defaults the regex to the namespace', async () => {
+    const client = await AtClient.create({ ...opts, namespace: 'tally.v1' });
+    client.subscribe();
+    expect(fake.session.subscribe.mock.calls[0]![0]).toBe('\\.tally\\.v1@');
+    client.subscribe('');
+    expect(fake.session.subscribe.mock.calls.at(-1)![0]).toBe('');
+  });
+
+  it('the default regex escapes every metacharacter of the namespace', async () => {
+    const client = await AtClient.create({ ...opts, namespace: 'tally+x' });
+    client.subscribe();
+    expect(fake.session.subscribe).toHaveBeenCalledWith('\\.tally\\+x@', expect.any(Function), expect.any(Function));
+  });
+
+  it('a null regex is the default regex', async () => {
+    const client = await AtClient.create(opts);
+    client.subscribe(null as never);
+    expect(fake.session.subscribe).toHaveBeenCalledWith('\\.tally@', expect.any(Function), expect.any(Function));
+  });
+
+  it('buffers events and maps them to AtEvents', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!(payload());
+    fake.listeners[0]!(payload({ operation: 'delete', value: null, from: '@bob', ...noteFromBob }));
+    expect(await events.next()).toEqual({
+      done: false,
+      value: {
+        operation: 'update',
+        from: '@alice',
+        key: { key: 'rpc.req.1', namespace: 'tally', sharedWith: '@alice', sharedBy: '@alice' },
+        value: 'ping',
+      },
+    });
+    const second = await events.next();
+    expect(second.value).toEqual({
+      operation: 'delete',
+      from: '@bob',
+      key: { key: 'note', namespace: 'tally', sharedBy: '@bob' },
+    });
+    expect('value' in second.value).toBe(false);
+    fake.listeners[0]!(payload({ from: '@bob', operation: 'update', value: undefined, ...noteFromBob }));
+    const absent = await events.next();
+    expect(absent.value).toMatchObject({ from: '@bob' });
+    expect('value' in absent.value).toBe(false);
+    fake.listeners[0]!(payload({ from: '@bob', value: '', ...noteFromBob }));
+    expect((await events.next()).value.value).toBe('');
+  });
+
+  it('carries the sending atSign from the bridge', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!(payload({ from: '@bob', ...noteFromBob }));
+    expect((await events.next()).value.from).toBe('@bob');
+  });
+
+  it('subscribe takes the key owner from the verified sender', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!(
+      payload({
+        from: '@bobsmith',
+        key: '@alice:k.tally@bob.smith',
+        keyParts: { name: 'k', namespace: 'tally', sharedWith: '@alice', sharedBy: '@bob.smith', isPublic: false, isCached: false },
+      }),
+    );
+    const event = (await events.next()).value;
+    expect(event.key.sharedBy).toBe('@bobsmith');
+    expect(event.from).toBe('@bobsmith');
+  });
+
+  it('subscribe skips a notification with no verified sender', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    const withoutFrom = {
+      id: 'n0',
+      key: 'k.tally@bob',
+      value: null,
+      epochMillis: 1,
+      operation: 'update',
+    };
+    fake.listeners[0]!(withoutFrom);
+    fake.listeners[0]!(payload({ from: '' }));
+    fake.listeners[0]!(payload({ from: 'bob' }));
+    fake.listeners[0]!(payload({ from: 5 }));
+    fake.listeners[0]!(payload({ from: '@' }));
+    fake.listeners[0]!(payload({ from: '@a', ...noteFromBob }));
+    expect((await events.next()).value).toMatchObject({ from: '@a' });
+    fake.listeners[0]!(payload({ from: '@bob', ...noteFromBob }));
+    expect((await events.next()).value).toMatchObject({
+      from: '@bob',
+      key: { key: 'note', namespace: 'tally', sharedBy: '@bob' },
+    });
+  });
+
+  it('a subscription that buffers past the cap unsubscribes and rejects with overflow', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    for (let i = 0; i <= MAX_BUFFERED_EVENTS; i++) fake.listeners[0]!(payload());
+    expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
+    await expect(events.next()).rejects.toMatchObject({
+      code: 'overflow', message: 'the subscription buffered more than 4096 events',
+    });
+    expect(await events.next()).toEqual({ done: true, value: undefined });
+  });
+
+  it('break unsubscribes once', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe();
+    fake.listeners[0]!(payload());
+    for await (const event of events) {
+      expect(event.operation).toBe('update');
+      break;
+    }
+    expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
+    fake.listeners[0]!(payload());
+    expect(await events[Symbol.asyncIterator]().next()).toEqual({ done: true, value: undefined });
+  });
+
+  it('an unsubscribe that throws does not escape close, break or overflow', async () => {
+    fake.unsubscribe.mockImplementation(() => { throw new Error('stop'); });
+    const client = await AtClient.create(opts);
+    const a = client.subscribe()[Symbol.asyncIterator]();
+    const b = client.subscribe('x')[Symbol.asyncIterator]();
+    await expect(client.close()).resolves.toBeUndefined();
+    expect(await a.next()).toEqual({ done: true, value: undefined });
+    expect(await b.next()).toEqual({ done: true, value: undefined });
+    expect(fake.session.close).toHaveBeenCalledTimes(1);
+    const c = await AtClient.create(opts);
+    const events = c.subscribe();
+    fake.listeners.at(-1)!(payload());
+    for await (const _ of events) break;
+    const d = await AtClient.create(opts);
+    const more = d.subscribe()[Symbol.asyncIterator]();
+    for (let i = 0; i <= MAX_BUFFERED_EVENTS; i++) fake.listeners.at(-1)!(payload());
+    await expect(more.next()).rejects.toMatchObject({ code: 'overflow' });
+    expect(fake.unsubscribe).toHaveBeenCalledTimes(4);
+  });
+
+  it('an error thrown by the loop body unsubscribes once', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe();
+    fake.listeners[0]!(payload({ from: '@bob', ...noteFromBob }));
+    await expect((async () => { for await (const _ of events) throw new Error('app'); })()).rejects.toThrow('app');
+    expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('close ends every open iterator, unsubscribes each and closes the bridge session', async () => {
+    const client = await AtClient.create(opts);
+    const a = client.subscribe()[Symbol.asyncIterator]();
+    const b = client.subscribe('x')[Symbol.asyncIterator]();
+    const waiting = a.next();
+    await client.close();
+    expect(await waiting).toEqual({ done: true, value: undefined });
+    expect(await b.next()).toEqual({ done: true, value: undefined });
+    expect(fake.unsubscribe).toHaveBeenCalledTimes(2);
+    expect(fake.session.close).toHaveBeenCalledTimes(1);
+    fake.session.close.mockReturnValueOnce(new Promise(() => {}));
+    const c = await AtClient.create(opts);
+    const d = c.subscribe()[Symbol.asyncIterator]();
+    const pending = d.next();
+    void c.close();
+    expect(await pending).toEqual({ done: true, value: undefined });
+  });
+
+  it('close returns the same promise to every call and ends iterators once', async () => {
+    const client = await AtClient.create(opts);
+    const ends = [vi.fn(), vi.fn()];
+    fake.session.subscribe
+      .mockImplementationOnce(() => ends[0] as never)
+      .mockImplementationOnce(() => ends[1] as never);
+    const a = client.subscribe()[Symbol.asyncIterator]();
+    const b = client.subscribe('x')[Symbol.asyncIterator]();
+    const p = client.close();
+    expect(client.close()).toBe(p);
+    await p;
+    expect(ends[0]).toHaveBeenCalledTimes(1);
+    expect(ends[1]).toHaveBeenCalledTimes(1);
+    expect(await a.next()).toEqual({ done: true, value: undefined });
+    expect(await b.next()).toEqual({ done: true, value: undefined });
+    await client.close();
+    expect(ends[0]).toHaveBeenCalledTimes(1);
+    expect(ends[1]).toHaveBeenCalledTimes(1);
+    expect(fake.session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls after a failed close reject closed', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.close.mockRejectedValueOnce({ code: 'internal', message: 'internal error' });
+    expect((await rejection(client.close())).code).toBe('internal');
+    expect((await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'))).code).toBe('closed');
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it('subscribe after close throws closed without touching the bridge', async () => {
+    const client = await AtClient.create(opts);
+    await client.close();
+    let thrown: unknown;
+    try {
+      client.subscribe();
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(AtError);
+    expect((thrown as AtError).code).toBe('closed');
+    expect(fake.session.subscribe).not.toHaveBeenCalled();
+  });
+});
+
+describe('subscribe errors', () => {
+  it('an error on the stream rejects one next() and the stream carries on', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    const stream = { [Symbol.asyncIterator]: () => events };
+    fake.errorSinks[0]!({ code: 'internal', message: 'internal error' });
+    await expect(events.next()).rejects.toMatchObject({ name: 'AtError', code: 'internal' });
+    fake.errorSinks[0]!({ code: 'internal', message: 'internal error' });
+    await expect((async () => { for await (const _ of stream); })()).rejects.toMatchObject({
+      name: 'AtError',
+      code: 'internal',
+    });
+    expect(fake.unsubscribe).not.toHaveBeenCalled();
+    fake.listeners[0]!(payload());
+    expect((await events.next()).value).toMatchObject({ from: expect.any(String) });
+  });
+
+  it('an error while a reader waits rejects that read', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    const waiting = events.next();
+    fake.errorSinks[0]!({ code: 'closed', message: 'gone' });
+    await expect(waiting).rejects.toMatchObject({ code: 'closed' });
+  });
+});
+
 describe('status', () => {
   it('reads the bridge status', async () => {
     const client = await AtClient.create(opts);
@@ -508,6 +803,75 @@ describe('status', () => {
   it('create passes a dotted or mixed-case atSign to the bridge unchanged', async () => {
     await AtClient.create({ ...opts, atSign: '@Bob.Smith' });
     expect(bridge.create.mock.calls.at(-1)![0].atSign).toBe('@Bob.Smith');
+  });
+
+  it('every closed rejection from the client says the session is closed', async () => {
+    const client = await AtClient.create(opts);
+    await client.close();
+    expect(await rejection(client.otp())).toMatchObject({ code: 'closed', message: 'the session is closed' });
+    expect(() => client.subscribe()).toThrow(
+      expect.objectContaining({ code: 'closed', message: 'the session is closed' }),
+    );
+    expect(() => client.onStatus(() => {})).toThrow(
+      expect.objectContaining({ code: 'closed', message: 'the session is closed' }),
+    );
+  });
+
+  it('subscribe lowercases namespace in the default regex', async () => {
+    const client = await AtClient.create({ ...opts, namespace: 'Tally' });
+    client.subscribe();
+    expect(fake.session.subscribe).toHaveBeenCalledWith(
+      '\\.tally@',
+      expect.any(Function),
+      expect.any(Function),
+    );
+  });
+
+  it("subscribe maps a delivered notification's malformed key parts to bad_key without crashing the listener", async () => {
+    const client = await AtClient.create(opts);
+    const iter = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!({ ...payload(), keyParts: undefined });
+    await expect(iter.next()).rejects.toMatchObject({ code: 'bad_key' });
+    for (const other of [null, undefined]) {
+      fake.listeners[0]!(other);
+      const internal = await iter.next().then(() => undefined, (e: unknown) => e);
+      expect(internal).toBeInstanceOf(AtError);
+      expect(internal).toMatchObject({ name: 'AtError', code: 'internal' });
+    }
+    fake.listeners[0]!(payload({ from: '@bob', value: 'v', ...noteFromBob }));
+    expect((await iter.next()).value).toMatchObject({ from: '@bob', key: { key: 'note', namespace: 'tally', sharedBy: '@bob' }, value: 'v' });
+  });
+
+  it('subscribe skips a payload that is not a notification', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    for (const other of ['text', 5, true, [], {}]) fake.listeners[0]!(other);
+    fake.listeners[0]!(payload({ from: '@bob', ...noteFromBob }));
+    expect((await events.next()).value.from).toBe('@bob');
+  });
+
+  it('a value and operation of another kind are passed on', async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!(payload({ from: '@bob', value: 7, operation: 'purge', ...noteFromBob }));
+    expect((await events.next()).value).toMatchObject({ value: 7, operation: 'purge' });
+  });
+
+  it("an event's key is built from the notification's key parts and its sending atSign", async () => {
+    const client = await AtClient.create(opts);
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    const parts = (over: Record<string, unknown>) => ({
+      name: 'note', namespace: 'tally', sharedWith: null, sharedBy: '@ignored', isPublic: false, isCached: false, ...over,
+    });
+    const keyOf = async (keyParts: Record<string, unknown>) => {
+      fake.listeners[0]!(payload({ from: '@bob', keyParts }));
+      return (await events.next()).value.key;
+    };
+    expect(await keyOf(parts({ sharedWith: '@alice', isPublic: true, isCached: true }))).toEqual({
+      key: 'note', namespace: 'tally', sharedWith: '@alice', sharedBy: '@bob', public: true, cached: true,
+    });
+    expect(await keyOf(parts({}))).toEqual({ key: 'note', namespace: 'tally', sharedBy: '@bob' });
+    expect(await keyOf(parts({ namespace: null }))).toEqual({ key: 'note', noNamespace: true, sharedBy: '@bob' });
   });
 
   it('has no retry', async () => {

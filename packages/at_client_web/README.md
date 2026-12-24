@@ -6,6 +6,7 @@ atPlatform client for browsers.
 
 - Open a session from an atSign's `.atKeys` document and follow the connection status.
 - Send notifications to other atSigns.
+- Receive notifications.
 
 ## Install
 
@@ -26,6 +27,16 @@ const client = await AtClient.create({
 
 client.onStatus((status) => console.log(status));
 
+async function listen() {
+  for await (const event of client.subscribe()) {
+    console.log(event.operation, event.key);
+    break; // leaving the loop unsubscribes
+  }
+}
+
+void listen().catch((error) => console.error(error));
+
+// later, when the app is done
 await client.close();
 ```
 
@@ -42,11 +53,15 @@ Send another atSign a notification with `client.notify({ key: 'greeting', shared
 The `namespace` option is the namespace of keys that give none: a key's own `namespace` wins, and `noNamespace` sends the key with none only when it is `true`; a dotted key name's last segment is then read as the namespace.
 `notify` rejects `offline` when it cannot reach the atServer, `timeout` when the outcome is not known in time (the notification may still arrive), and `bad_key` when the bridge refuses the key text (for example a name holding `..`, or a `sharedWith` that is not a valid atSign).
 
+`subscribe(regex?)` registers when called, buffers up to 4096 events and stream errors, and ends when you leave the loop with `break` or `return`, call the iterator's `return()`, or call `close()`; a stream error thrown out of a `for await` loop does not end the subscription. On overflow the subscription ends, buffered events are discarded, and `next()` rejects with `AtError('overflow')`; subscribe again to resume. Events and stream errors arrive from `next()` in arrival order, so an error can follow or precede buffered events; each rejects one `next()` and the stream carries on. The bridge drops a notification whose key is malformed, does not match this subscription or sender, or is addressed to another recipient, and drops echoes of sends that were reported delivered, remembering the last 1024 ids; a send reported `false` may be delivered back to you. Each event's key owner (`sharedBy`) is the verified sender (`event.from`), not the owner spelled in the key text; a notification whose `from` is not an `@atSign` is skipped. The bridge sends an event's `value`, when present, as a string and its `key` with the name and atSigns in lowercase. Without `regex` it matches the client's namespace, lowercased; an empty regex is passed through and matches every namespace. A `regex` the bridge refuses throws `AtError('invalid_argument')`. Each event carries an `AtKey`.
+
 ## Closing
 
 | Call | Resolves |
 |---|---|
 | `close()` | nothing. Closes the bridge session once; every call — concurrent or later, success or failure — returns the same promise, so a close that failed keeps rejecting instead of reporting success |
+
+`close()` also ends every open `subscribe` iterator.
 
 ## Connection status
 
@@ -69,6 +84,7 @@ On a session opened with the atSign's primary keys, or with an enrollment holdin
 ## Errors
 
 A call returning a promise rejects with an `AtError`; `onStatus` throws one synchronously, and `status` is a plain getter. Branch on `error.code`, never on the message.
+`subscribe` also throws one synchronously; a `regex` the bridge refuses throws `invalid_argument`, not a rejected promise.
 
 The set of codes is open: a later release may add codes. Give every `switch` or `if` chain on `error.code` a default branch for codes it does not list. A code this release does not know is reported as `internal`.
 
@@ -86,12 +102,14 @@ The set of codes is open: a later release may add codes. Give every `switch` or 
 | `unsupported` | Not a browser, not a secure context, a pairing call without `__manage`, or a key type the bridge cannot use at `create` |
 | `storage_failed` | The browser storage failed |
 | `already_open` | The atSign is already open as this enrollment in this page, or its store is held by another client |
-| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document, or the bridge refused a `notify` key text |
+| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document, or the bridge refused a `notify` key text, or a received notification whose key parts are missing or malformed rejects that `next()` |
 | `invalid_argument` | A caller mistake: a malformed argument or `atSign`, a `notify` key with a locally refused field, `create`'s options being `null` or not an object, the passkey options, a missing or invalid `namespace`, or missing or mistyped `keys`. The message names the parameter or field, never its value |
 | `internal` | Anything else, including a bundle that could not be fetched or did not install the bridge |
+| `overflow` | A subscription buffered more than 4096 events or stream errors; it ended and its buffer was discarded |
 
 After `close`, `onStatus` throws `AtError('closed')` synchronously and `otp`, `pendingEnrollments`, `approve` and `deny` reject with `AtError('closed')`. `close()` returns the same promise, and `status` still returns the last state.
 `notify` after `close` also rejects with `AtError('closed')`.
+`subscribe` after `close` also throws it synchronously.
 
 ## Requirements
 

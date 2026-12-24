@@ -52,3 +52,13 @@ Feature: Every failure is an AtError whose code the caller branches on
     Given a bridge whose deny rejects with enrollment_in_flight
     When deny is called
     Then it rejects with an AtError carrying that code and the bridge's message
+
+  Scenario: maps session call rejections too
+    Given an open client whose bridge notify rejects with offline, timeout or bad_key and whose bridge otp rejects with closed
+    When notify or otp is called
+    Then each rejects with an AtError carrying that code
+
+  Scenario: maps a notify_failed rejection through unchanged
+    Given an open client whose bridge notify rejects with notify_failed and the message that the atServer could not reach the notification recipient
+    When notify is called
+    Then it rejects with an AtError carrying notify_failed and that message

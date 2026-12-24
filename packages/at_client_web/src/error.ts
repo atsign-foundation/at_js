@@ -25,9 +25,10 @@ export type AtErrorCode =
   | 'pkam_refused'
   /**
    * The session did not come online.
+   * Also: a `notify` could not reach the atServer.
    */
   | 'offline'
-  /** A wait expired: the bridge bundle load. */
+  /** A wait expired: the bridge bundle load, or a `notify` outcome. */
   | 'timeout'
   /** Sending the notification failed. */
   | 'notify_failed'

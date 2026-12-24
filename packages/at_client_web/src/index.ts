@@ -3,6 +3,9 @@ import {
   toAtError,
 } from './error.js';
 import {
+  toKeyText,
+} from './key.js';
+import {
   loadBridge,
   type BridgeEnrollment,
   type BridgeOptions,
@@ -26,6 +29,7 @@ export interface AtClientOptions {
    * lower-cases it, and it may hold only letters, digits and _. `create` rejects
    * a missing or empty one with `invalid_argument`. Optional in the type only
    * so callers get that named error instead of a type error.
+   * The namespace of keys that give none; a key's own wins, `noNamespace` sends none only when it is `true`.
    */
   namespace?: string;
   /**
@@ -36,6 +40,22 @@ export interface AtClientOptions {
   keys: string | Record<string, unknown>;
   /** The atDirectory to look atSigns up at, `host` or `host:port` (port 64 by default); `root.atsign.org` when left out. */
   rootDomain?: string;
+}
+
+/**
+ * What `notify` sends: a `sharedWith` atSign and the key to send it, with no
+ * `sharedBy`, `public` or `cached` field. The owner is always the session
+ * atSign.
+ */
+export interface NotifyKey {
+  /** The key's name: no `@`, `:`, whitespace or ASCII control character, and no leading or trailing `.`. */
+  key: string;
+  /** The atSign to notify: `@` followed by characters other than `@`, `:` and whitespace. Required. */
+  sharedWith: `@${string}`;
+  /** The namespace that qualifies the key; the client's when left out. One segment. */
+  namespace?: string;
+  /** Send the key with no namespace; a `namespace` beside it is ignored. A dotted name's last segment is then read as the namespace. */
+  noNamespace?: true;
 }
 
 /** An enrollment request awaiting `approve` or `deny`. */
@@ -131,6 +151,8 @@ export class AtClient {
 
   private constructor(
     private readonly session: BridgeSession,
+    private readonly namespace: string,
+    private readonly atSign: string,
   ) {}
 
   /** Opens the session for [opts]: the atSign, its `.atKeys` and the namespace. Call `close()` when done with it. */
@@ -140,6 +162,8 @@ export class AtClient {
     const session = await bridged(async () => (await loadBridge()).create(options));
     return new AtClient(
       session,
+      options.namespace.toLowerCase(),
+      options.atSign.toLowerCase(),
     );
   }
 
@@ -161,6 +185,32 @@ export class AtClient {
     } catch (error) {
       throw toAtError(error);
     }
+  }
+
+  /**
+   * Sends `value` to the key's `sharedWith` atSign as a notification. It
+   * resolves true when the notification was delivered and false when delivery
+   * was not confirmed; a notification reported false may still arrive. It
+   * rejects `timeout` when the outcome is not known in time, and that
+   * notification may still arrive too.
+   *
+   * The key is sent as atKey text, `[@recipient:]name[.namespace]@owner`:
+   * `sharedWith` is required; the namespace is the key's own or the session's
+   * unless `noNamespace` is `true`; the owner is always the session's atSign.
+   * Local checks cover delimiters and shape: a name with `@`, `:`, whitespace
+   * or an ASCII control character or a leading or trailing dot, a `sharedWith`
+   * that is not `@` followed by characters other than `@`, `:` and whitespace,
+   * a `namespace` that is not one word when `noNamespace` is not `true`, a
+   * `sharedBy` other than the session atSign as passed to `create`, ignoring
+   * case, or a truthy `public` or `cached` flag rejects `invalid_argument`
+   * naming `NotifyKey.<field>` before anything is sent; other key text the
+   * bridge refuses rejects `bad_key`. The value must be a string; the bridge
+   * rejects any other with `invalid_argument`.
+   */
+  notify(key: NotifyKey, value: string): Promise<boolean> {
+    return this.bridgedOpen(() =>
+      this.session.notify(toKeyText(key, this.namespace, this.atSign), value),
+    );
   }
 
   private assertOpen(): void {

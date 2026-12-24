@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AtClient,
-  AtError,
+  type NotifyKey,
 } from '../src/index.js';
 import { setBridgeLoader, type Bridge, type BridgeOptions, type BridgeSession } from '../src/loader.js';
+import { rejection } from './rejection.js';
 
 function fakeSession() {
   const statusListeners: Array<(status: string) => void> = [];
   const stopStatus = vi.fn();
   const session = {
+    notify: vi.fn(async () => true),
     status: vi.fn(() => 'connecting'),
     onStatus: vi.fn((listener: (status: string) => void) => {
       statusListeners.push(listener);
@@ -56,16 +58,6 @@ afterEach(() => {
   setBridgeLoader();
   vi.unstubAllGlobals();
 });
-
-async function rejection(promise: Promise<unknown>): Promise<AtError> {
-  try {
-    await promise;
-  } catch (e) {
-    expect(e).toBeInstanceOf(AtError);
-    return e as AtError;
-  }
-  throw new Error('expected a rejection');
-}
 
 describe('create', () => {
   it('passes the atSign, namespace and keys to the bridge', async () => {
@@ -265,6 +257,151 @@ describe('error mapping', () => {
     expect(await rejection(AtClient.create(opts))).toMatchObject({ code: 'internal', message: 'no bundle' });
   });
 
+  it('maps session call rejections too', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.notify.mockRejectedValueOnce({ code: 'offline', message: 'down' });
+    expect((await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'))).code).toBe('offline');
+    fake.session.otp.mockRejectedValueOnce({ code: 'closed', message: 'gone' });
+    expect((await rejection(client.otp())).code).toBe('closed');
+    for (const code of ['timeout', 'bad_key'] as const) {
+      fake.session.notify.mockRejectedValueOnce({ code, message: code });
+      expect(await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'))).toMatchObject({ name: 'AtError', code });
+    }
+  });
+
+  it('maps a notify_failed rejection through unchanged', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.notify.mockRejectedValueOnce({
+      code: 'notify_failed',
+      message: 'the atServer could not reach the notification recipient',
+    });
+    expect(await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'))).toMatchObject({
+      code: 'notify_failed',
+      message: 'the atServer could not reach the notification recipient',
+    });
+  });
+
+});
+
+describe('session calls', () => {
+  it('notify sends the key as atKey text with the session namespace and atSign', async () => {
+    const client = await AtClient.create(opts);
+    expect(await client.notify({ key: 'k', sharedWith: '@bob' }, 'ping')).toBe(true);
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'ping');
+    fake.session.notify.mockResolvedValueOnce(false);
+    expect(await client.notify({ key: 'x', sharedWith: '@bob' }, 'ping')).toBe(false);
+  });
+
+  it('notify with a sharedBy other than the session atSign rejects invalid_argument and sends nothing', async () => {
+    const client = await AtClient.create(opts);
+    const error = await rejection(
+      client.notify({ key: 'k', namespace: 'Other', sharedWith: '@bob', sharedBy: '@carol' } as never, 'v'),
+    );
+    expect(error.code).toBe('invalid_argument');
+    expect(error.message).toContain('NotifyKey.sharedBy');
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it('notify without sharedWith rejects invalid_argument naming NotifyKey.sharedWith and sends nothing', async () => {
+    const client = await AtClient.create(opts);
+    const error = await rejection(client.notify({ key: 'k' } as never, 'v'));
+    expect(error.code).toBe('invalid_argument');
+    expect(error.message).toContain('NotifyKey.sharedWith');
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it('notify with noNamespace sends the key with no namespace', async () => {
+    const client = await AtClient.create(opts);
+    await client.notify(
+      { key: 'k', namespace: 'other', sharedWith: '@bob', noNamespace: true },
+      'v',
+    );
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k@alice', 'v');
+  });
+
+  it('notify keeps the namespace when noNamespace is not true', async () => {
+    const client = await AtClient.create(opts);
+    for (const noNamespace of [1, 'true', {}]) {
+      await client.notify({ key: 'k', sharedWith: '@bob', noNamespace } as never, 'v');
+      expect(fake.session.notify).toHaveBeenLastCalledWith('@bob:k.tally@alice', 'v');
+    }
+  });
+
+  it('notify rejects with closed after close()', async () => {
+    const client = await AtClient.create(opts);
+    await client.close();
+    expect((await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'))).code).toBe('closed');
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it('notify with a public or cached key rejects invalid_argument naming the flag and sends nothing', async () => {
+    const client = await AtClient.create(opts);
+    const cases: Array<[NotifyKey, string]> = [
+      [{ key: 'k', sharedWith: '@bob', public: true } as never, 'NotifyKey.public'],
+      [{ key: 'k', sharedWith: '@bob', cached: true } as never, 'NotifyKey.cached'],
+    ];
+    for (const [key, field] of cases) {
+      const error = await rejection(client.notify(key, 'v'));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toContain(field);
+    }
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it('notify with an empty or non-string key part rejects invalid_argument naming the field and sends nothing', async () => {
+    const client = await AtClient.create(opts);
+    const cases: Array<[NotifyKey, string]> = [
+      [{ key: '', sharedWith: '@bob' }, 'NotifyKey.key'],
+      [{ key: 5, sharedWith: '@bob' } as never, 'NotifyKey.key'],
+      [{ key: 'k', sharedWith: '' } as never, 'NotifyKey.sharedWith'],
+      [{ key: 'k', sharedWith: 5 } as never, 'NotifyKey.sharedWith'],
+      [{ key: 'k', sharedWith: '@bob', namespace: '' }, 'NotifyKey.namespace'],
+      [{ key: 'k', sharedWith: '@bob', namespace: 5 } as never, 'NotifyKey.namespace'],
+    ];
+    for (const [key, field] of cases) {
+      const error = await rejection(client.notify(key, 'v'));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toBe(`${field}: must be a non-empty string`);
+    }
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it('notify with a key that is null, not an object, or an array rejects invalid_argument naming NotifyKey and sends nothing', async () => {
+    const client = await AtClient.create(opts);
+    for (const key of [null, undefined, 'k', 5, true, []]) {
+      const error = await rejection(client.notify(key as never, 'v'));
+      expect(error.code).toBe('invalid_argument');
+      expect(error.message).toBe('NotifyKey: must be an object');
+    }
+    expect(fake.session.notify).not.toHaveBeenCalled();
+  });
+
+  it("a key's own namespace is sent in lower case", async () => {
+    const client = await AtClient.create(opts);
+    await client.notify({ key: 'k', namespace: 'Wavi', sharedWith: '@bob' }, 'v');
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.wavi@alice', 'v');
+  });
+
+  it('the dots of a dotted session atSign are kept in the owner', async () => {
+    const client = await AtClient.create({ ...opts, atSign: '@bob.smith', namespace: 'ns' });
+    await client.notify({ key: 'x', sharedWith: '@carol' }, 'v');
+    expect(fake.session.notify).toHaveBeenCalledWith('@carol:x.ns@bob.smith', 'v');
+  });
+
+  it('an accepted notify asks the bridge once', async () => {
+    const client = await AtClient.create(opts);
+    expect(await client.notify({ key: 'k', sharedWith: '@bob' }, 'v')).toBe(true);
+    expect(fake.session.notify).toHaveBeenCalledTimes(1);
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'v');
+  });
+
+  it('a key the bridge refuses rejects bad_key', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.notify.mockRejectedValueOnce({ code: 'bad_key', message: 'the bridge refused the key text' });
+    const error = await rejection(client.notify({ key: 'k', sharedWith: '@bob' }, 'v'));
+    expect(error.code).toBe('bad_key');
+    expect(error.message).toBe('the bridge refused the key text');
+  });
 });
 
 describe('pairing', () => {
@@ -352,6 +489,20 @@ describe('status', () => {
       expect(error).toMatchObject({ code: 'invalid_argument', message: 'AtClientOptions: must be an object' });
     }
     expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('create lowercases the namespace for the client but not for the bridge', async () => {
+    const client = await AtClient.create({ ...opts, namespace: 'Tally' });
+    expect(bridge.create.mock.calls.at(-1)![0].namespace).toBe('Tally');
+    await client.notify({ key: 'k', sharedWith: '@bob' }, 'v');
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'v');
+  });
+
+  it('create lowercases the session atSign for the client but not for the bridge', async () => {
+    const client = await AtClient.create({ ...opts, atSign: '@Alice' });
+    expect(bridge.create.mock.calls.at(-1)![0].atSign).toBe('@Alice');
+    await client.notify({ key: 'k', sharedWith: '@bob' }, 'v');
+    expect(fake.session.notify).toHaveBeenCalledWith('@bob:k.tally@alice', 'v');
   });
 
   it('create passes a dotted or mixed-case atSign to the bridge unchanged', async () => {

@@ -8,6 +8,20 @@ atPlatform client for browsers.
 
 The package is not yet published to npm. Build it from this repository (see [Development](#development)).
 
+The package is ESM and ships its own types. Its dart2js bundle sits at `dist/dart/at_client.js` and is injected as a script when no bridge is installed yet, so `dist/` must be served beside the module.
+
+## Requirements
+
+- **One bridge per page.** The bundle installs a single bridge on the page's global object and the package reuses it, so any script on the page can reach it. Do not run untrusted script on that page.
+- **The bundle loads relative to the module URL.** `dist/dart/at_client.js` is injected by a `<script>` whose URL is resolved from `import.meta.url`, so it must stay beside `dist/index.js`. Vite pre-bundles dependencies and would move the module away from it; exclude the package:
+
+  ```ts
+  // vite.config.ts
+  export default defineConfig({
+    optimizeDeps: { exclude: ['@atsign-foundation/at_client_web'] },
+  });
+  ```
+
 ## API reference
 
 The API is documented in the doc comments shipped in the type declarations.

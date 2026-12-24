@@ -1,4 +1,5 @@
 // Copies the dart2js bundle into dist/dart/.
+// The loader injects it from there.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

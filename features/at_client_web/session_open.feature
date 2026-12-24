@@ -84,6 +84,18 @@ Feature: A browser opens an atSign session only where it safely can
     Then each rejects with AtError code invalid_argument and the message AtClientOptions: must be an object
     And the Dart bundle has not been loaded
 
+  Scenario: create lowercases the namespace for the client but not for the bridge
+    Given a secure page
+    When create is called with the namespace Tally and the client sends a notification
+    Then the bridge is asked to open the session with namespace Tally
+    And notify sends @bob:k.tally@alice
+
+  Scenario: create lowercases the session atSign for the client but not for the bridge
+    Given a secure page
+    When create is called with the atSign @Alice and the client sends a notification
+    Then the bridge is asked to open the session with @Alice
+    And notify sends @bob:k.tally@alice
+
   Scenario: create passes a dotted or mixed-case atSign to the bridge unchanged
     Given a secure page
     When create is called with the atSign @Bob.Smith

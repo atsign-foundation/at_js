@@ -5,6 +5,7 @@
 atPlatform client for browsers.
 
 - Open a session from an atSign's `.atKeys` document and follow the connection status.
+- Send notifications to other atSigns.
 
 ## Install
 
@@ -34,6 +35,12 @@ await client.close();
 | `namespace` | Required. The namespace the session works in. The bridge lower-cases it; it may hold only letters, digits and _ |
 | `keys` | Required. The `.atKeys` document |
 | `rootDomain` | Optional `host[:port]` of the root server. Passed through unchanged; default `root.atsign.org` |
+
+Send another atSign a notification with `client.notify({ key: 'greeting', sharedWith: '@bob' }, 'hi')`.
+
+`notify` takes a `NotifyKey` and sends it as atKey text — `[@recipient:]name[.namespace]@owner` — built from the session's namespace and atSign, both lowercased. It resolves `true` when the notification was delivered and `false` when delivery was not confirmed; a notification reported `false` may still arrive. `sharedWith` is required; the namespace is the key's own, or the session's unless `noNamespace` is `true`; the owner is always the session's atSign. A field is checked locally for delimiters and shape: a name with `@`, `:`, whitespace or an ASCII control character or a leading or trailing dot, a `sharedWith` that is not `@` followed by characters other than `@`, `:` and whitespace, a `namespace` that is not one word when `noNamespace` is not `true`, a `sharedBy` other than the session atSign as passed to `create`, ignoring case, or a truthy `public` or `cached` flag rejects locally with `invalid_argument` naming `NotifyKey.<field>`; a key the bridge refuses for another reason rejects `bad_key`. The value must be a string; the bridge rejects any other with `invalid_argument`.
+The `namespace` option is the namespace of keys that give none: a key's own `namespace` wins, and `noNamespace` sends the key with none only when it is `true`; a dotted key name's last segment is then read as the namespace.
+`notify` rejects `offline` when it cannot reach the atServer, `timeout` when the outcome is not known in time (the notification may still arrive), and `bad_key` when the bridge refuses the key text (for example a name holding `..`, or a `sharedWith` that is not a valid atSign).
 
 ## Closing
 
@@ -68,8 +75,9 @@ The set of codes is open: a later release may add codes. Give every `switch` or 
 | `code` | Meaning |
 |---|---|
 | `pkam_refused` | The atServer refused this enrollment's login |
-| `offline` | The client did not come online |
-| `timeout` | The bridge bundle did not download and install within 60 s. On that expiry the script is removed and the next `create` loads the bundle again |
+| `offline` | The client did not come online, or a `notify` could not reach the atServer |
+| `timeout` | The outcome of a `notify` was not known in time (the notification may still arrive), or the bridge bundle did not download and install within 60 s. On that expiry the script is removed and the next `create` loads the bundle again |
+| `notify_failed` | Sending the notification failed |
 | `onboarding_incomplete` | The enrollment started but did not finish |
 | `enrollment_denied` | The enrollment did not complete: it was denied, the id is not pending, the atServer refused the call, or it failed locally |
 | `enrollment_in_flight` | `approve` or `deny` named an id whose decision is already in flight; nothing was sent |
@@ -78,11 +86,12 @@ The set of codes is open: a later release may add codes. Give every `switch` or 
 | `unsupported` | Not a browser, not a secure context, a pairing call without `__manage`, or a key type the bridge cannot use at `create` |
 | `storage_failed` | The browser storage failed |
 | `already_open` | The atSign is already open as this enrollment in this page, or its store is held by another client |
-| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document |
-| `invalid_argument` | A caller mistake: a malformed argument or `atSign`, `create`'s options being `null` or not an object, the passkey options, a missing or invalid `namespace`, or missing or mistyped `keys`. The message names the parameter or field, never its value |
+| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document, or the bridge refused a `notify` key text |
+| `invalid_argument` | A caller mistake: a malformed argument or `atSign`, a `notify` key with a locally refused field, `create`'s options being `null` or not an object, the passkey options, a missing or invalid `namespace`, or missing or mistyped `keys`. The message names the parameter or field, never its value |
 | `internal` | Anything else, including a bundle that could not be fetched or did not install the bridge |
 
 After `close`, `onStatus` throws `AtError('closed')` synchronously and `otp`, `pendingEnrollments`, `approve` and `deny` reject with `AtError('closed')`. `close()` returns the same promise, and `status` still returns the last state.
+`notify` after `close` also rejects with `AtError('closed')`.
 
 ## Requirements
 

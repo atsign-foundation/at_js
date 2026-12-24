@@ -48,6 +48,11 @@ Feature: Every failure is an AtError whose code the caller branches on
     When approve is called
     Then it rejects with an AtError carrying that code and the bridge's message
 
+  Scenario: maps COLLECTION_ITEM_TOO_DEEP through unchanged
+    Given a bridge whose collection get rejects with COLLECTION_ITEM_TOO_DEEP
+    When get is called on the collection
+    Then it rejects with an AtError carrying that code
+
   Scenario: maps invalid_argument through unchanged
     Given a bridge whose subscribe answers with { code: 'invalid_argument', message }
     When subscribe is called

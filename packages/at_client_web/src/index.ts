@@ -6,6 +6,7 @@ import {
   keyFromParts,
   toKeyText,
 } from './key.js';
+import { openCollection, type Collection } from './collection.js';
 import {
   loadBridge,
   type BridgeEnrollment,
@@ -13,10 +14,21 @@ import {
   type BridgeOptions,
   type BridgeSession,
 } from './loader.js';
-import { EventQueue } from './subscription.js';
+import { openStream } from './subscription.js';
 
 export { AtError };
 export type { AtErrorCode, AtErrorDetails, AtErrorFailure, CollectionErrorCode } from './error.js';
+export type {
+  Ancestor,
+  Collection,
+  CollectionEvent,
+  Item,
+  ItemAddress,
+  Listing,
+  UnreadableItem,
+  Where,
+  WhereOp,
+} from './collection.js';
 
 /** What `AtClient.create` takes to name the atSign, its keys and its scope. */
 export interface AtClientOptions {
@@ -188,6 +200,7 @@ export type ConnectionStatus =
  * An open session on one atSign. Obtain one from `create`. A promise-returning
  * call rejects with `AtError`; `onStatus` throws one synchronously; `status` is a plain getter.
  * `subscribe` throws one synchronously.
+ * A collection's `watch` throws one synchronously.
  *
  * Notifications sent while this page is closed or reloading are never
  * delivered to it.
@@ -213,6 +226,30 @@ export class AtClient {
       options.namespace.toLowerCase(),
       options.atSign.toLowerCase(),
     );
+  }
+
+  /**
+   * Opens the collection `name` (lowercased, and qualified with the client's
+   * namespace unless it already ends in it): `create` and `update` stamp items
+   * with `options.type`, `share` keeps the item's own, and reads return items
+   * of any type. `T` is the shape of an item's data. `eventSource` picks what
+   * `watch` follows: `data`, `notifs` or `both` (the default); a write made
+   * through the same collection is delivered with any of them; with `both` one
+   * change can arrive twice. `expiration` is how long items live, in
+   * milliseconds (seven days by default).
+   */
+  collection<T extends object = Record<string, unknown>>(
+    name: string,
+    options: { type: string; eventSource?: 'data' | 'notifs' | 'both'; expiration?: number },
+  ): Promise<Collection<T>> {
+    return this.bridgedOpen(async () => {
+      const opened = await this.session.collection(name, options);
+      return openCollection<T>(opened, {
+        assertOpen: () => this.assertOpen(),
+        bridged,
+        streams: this.streams,
+      });
+    });
   }
 
   /** The connection status now; the latest change wins. */
@@ -277,35 +314,15 @@ export class AtClient {
    */
   subscribe(regex?: string): AsyncIterable<AtEvent> {
     this.assertOpen();
-    let unsubscribe: (() => void) | undefined;
-    const queue: EventQueue<AtEvent> = new EventQueue(() => {
-      this.streams.delete(queue);
-      try {
-        unsubscribe?.();
-      } catch {
-        // The stream has already ended, so a failing unsubscribe cannot undo it.
-      }
-    });
-    try {
-      const subscribed = this.session.subscribe(
+    return openStream<AtEvent, BridgeNotification>(
+      this.streams,
+      (onEvent, onError) => this.session.subscribe(
         regex ?? `\\.${this.namespace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@`,
-        (notification) => {
-          try {
-            const event = this.event(notification);
-            if (event !== undefined) queue.push(event);
-          } catch (error) {
-            queue.fail(toAtError(error));
-          }
-        },
-        (error) => queue.fail(toAtError(error)),
-      );
-      if (typeof subscribed !== 'function') throw subscribed;
-      unsubscribe = subscribed;
-    } catch (error) {
-      throw toAtError(error);
-    }
-    this.streams.add(queue);
-    return queue;
+        onEvent,
+        onError,
+      ),
+      (notification) => this.event(notification),
+    );
   }
 
   private assertOpen(): void {
@@ -346,6 +363,7 @@ export class AtClient {
    * Closes the session once and returns the same promise to every call, so a
    * failed close keeps rejecting.
    * It also ends every open `subscribe` iterator once.
+   * It also ends every open `watch` once.
    */
   close(): Promise<void> {
     if (this.closing === undefined) {

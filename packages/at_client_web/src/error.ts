@@ -1,17 +1,36 @@
 /**
  * The `COLLECTION_*` codes the bridge manifest lists.
+ * Which of them a collection call reports depends on the call.
  */
 export type CollectionErrorCode =
+  /**
+   * A well-formed value the collection refuses, such as a bad name or id, a
+   * recipient that is not an atSign, or a query clause whose path, operator
+   * or value it refuses.
+   */
   | 'COLLECTION_INVALID_ARGUMENT'
+  /** `update`, `share` or `remove` named an item that does not exist; `get` resolves null instead. */
   | 'COLLECTION_ITEM_NOT_FOUND'
+  /** The item belongs to another atSign, which the call may not change. */
   | 'COLLECTION_ITEM_NOT_OWNER'
+  /** `create` named an id that exists. */
   | 'COLLECTION_ITEM_ALREADY_EXISTS'
+  /** `remove` without `cascade` on an item that has sub-items owned by this atSign. */
   | 'COLLECTION_ITEM_HAS_SUB_ITEMS'
+  /** A record this device cannot decode, or a read the atServer refuses. */
   | 'COLLECTION_ITEM_UNREADABLE'
+  /**
+   * Item data stored in the collection nests more than 64 levels; data given
+   * to `create` or `update` nested that deep is refused as `invalid_argument`.
+   */
   | 'COLLECTION_ITEM_TOO_DEEP'
+  /** An ordering clause (`<`, `<=`, `>`, `>=`) met a value of another type. */
   | 'COLLECTION_TYPE_MISMATCH'
+  /** `update` on an item of another type. */
   | 'COLLECTION_ITEM_WRONG_TYPE'
+  /** Some key-level writes of one call failed; `failures` lists them. */
   | 'COLLECTION_PARTIAL_FAILURE'
+  /** Any other collection failure; `kind` names the underlying error. */
   | 'COLLECTION_FAILED';
 
 /**
@@ -62,11 +81,17 @@ export type AtErrorCode =
    * A caller mistake. The message names the parameter, never its value.
    * - a malformed argument or an invalid namespace
    * - an invalid `subscribe` regex
+   * - a malformed owner, options, data or query, a query clause without its
+   *   object, operator or path, or a comparison without its value, or a value
+   *   of the wrong type or shape, and an address `owner` that is not an atSign;
+   *   a well-formed value the collection refuses, and a query clause whose path,
+   *   operator or value it refuses, rejects `COLLECTION_INVALID_ARGUMENT`
    */
   | 'invalid_argument'
   /**
    * The package's own code; the bridge never reports it.
    * A subscription buffered more than 4096 events or stream errors the app did not consume.
+   * A `watch` that buffers past the cap ends the same way.
    */
   | 'overflow'
   | CollectionErrorCode;
@@ -111,7 +136,9 @@ export interface AtErrorFailure {
 
 /** The details an `AtError` may carry beyond its code. */
 export interface AtErrorDetails {
+  /** The item the failure is about. */
   id?: string;
+  /** The atSign that owns that item. */
   owner?: string;
   /** For `COLLECTION_FAILED` and each failure: the underlying error's type. */
   kind?: string;

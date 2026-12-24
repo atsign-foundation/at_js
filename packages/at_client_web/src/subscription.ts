@@ -1,4 +1,4 @@
-import { AtError } from './error.js';
+import { AtError, toAtError } from './error.js';
 
 /** The most events and stream errors a subscription buffers for an app that is not consuming them. */
 export const MAX_BUFFERED_EVENTS = 4096;
@@ -80,4 +80,47 @@ export class EventQueue<T> implements AsyncIterableIterator<T> {
   [Symbol.asyncIterator](): this {
     return this;
   }
+}
+
+/**
+ * Builds the queue for a bridge stream and registers it with [register], which
+ * returns the bridge's stop function or its failure. The queue exists before
+ * registration so an event the bridge delivers while registering has somewhere
+ * to go; it joins [streams] only once registration has returned a function.
+ * Ending it removes it from [streams] and stops the bridge registration; a
+ * failing stop is ignored because the stream has already ended.
+ */
+export function openStream<T, E>(
+  streams: Set<{ end(): void }>,
+  register: (onEvent: (event: E) => void, onError: (error: unknown) => void) => unknown,
+  convert: (event: E) => T | undefined,
+): EventQueue<T> {
+  let stop: (() => void) | undefined;
+  const queue: EventQueue<T> = new EventQueue(() => {
+    streams.delete(queue);
+    try {
+      stop?.();
+    } catch {
+      // The stream has already ended, so a failing stop cannot undo it.
+    }
+  });
+  try {
+    const started = register(
+      (event) => {
+        try {
+          const value = convert(event);
+          if (value !== undefined) queue.push(value);
+        } catch (error) {
+          queue.fail(toAtError(error));
+        }
+      },
+      (error) => queue.fail(toAtError(error)),
+    );
+    if (typeof started !== 'function') throw started;
+    stop = started as () => void;
+  } catch (error) {
+    throw toAtError(error);
+  }
+  streams.add(queue);
+  return queue;
 }

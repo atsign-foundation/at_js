@@ -174,3 +174,64 @@ export function stripSourceMapComment(text) {
   const body = text.slice(0, match.index);
   return body === '' ? '' : `${body}\n`;
 }
+
+/**
+ * The text of the fetched bridge, after checking its sha256 against bridge.ref.
+ * Never deletes the file, unlike verifyDownload, which fetch-bridge and copy-bundle use.
+ */
+function verifiedBridgeText({ root, exists }) {
+  let ref;
+  try {
+    ref = parseBridgeRef(readFileSync(resolve(root, 'bridge.ref'), 'utf8'));
+  } catch (error) {
+    throw new Error(`${error.message}; fix bridge.ref`);
+  }
+  const fetched = resolve(root, '.bridge', BRIDGE_ASSET);
+  if (!exists(fetched)) {
+    throw new Error(`missing ${fetched}; run \`npm run ci:prepare\``);
+  }
+  const bytes = readFileSync(fetched);
+  const actual = sha256Hex(bytes);
+  if (actual !== ref.sha256) {
+    throw new Error(`checksum mismatch for ${BRIDGE_ASSET}: expected ${ref.sha256}, got ${actual}; run \`npm run ci:prepare\``);
+  }
+  return bytes.toString('utf8');
+}
+
+const DIST_FILES = ['dist/index.js', 'dist/index.d.ts', 'dist/dart/at_client.js'];
+
+/** Throws, naming its value, when AT_CLIENT_WEB_BUNDLE is set to a non-empty value. */
+function refuseOverride(env, refusal) {
+  const override = env.AT_CLIENT_WEB_BUNDLE;
+  if (override) throw new Error(refusal(override));
+}
+
+/**
+ * The check `prepublishOnly` runs, before any build: refuse the local-bundle
+ * override, and require bridge.ref to parse and the fetched bundle to match its
+ * sha256. Looks only at bridge.ref and .bridge/, never at dist/.
+ */
+export function publishGuard({ root, env, exists }) {
+  refuseOverride(env, (override) =>
+    `refusing to publish: AT_CLIENT_WEB_BUNDLE is set (${override}); publish from the bridge pinned in bridge.ref`);
+  verifiedBridgeText({ root, exists });
+}
+
+/**
+ * The check `prepack` runs after the build: require dist's three entry files and
+ * a dist/dart/at_client.js equal as UTF-8 text to the stripped, sha-verified bridge.
+ */
+export function verifyDist({ root, env, exists }) {
+  refuseOverride(env, (override) =>
+    `refusing to verify a dist built from AT_CLIENT_WEB_BUNDLE (${override}); build from the bridge pinned in bridge.ref`);
+  for (const rel of DIST_FILES) {
+    if (!exists(resolve(root, rel))) {
+      throw new Error(`missing ${rel}; run \`npm run build\``);
+    }
+  }
+  const expected = stripSourceMapComment(verifiedBridgeText({ root, exists }));
+  const actual = readFileSync(resolve(root, 'dist', 'dart', 'at_client.js'), 'utf8');
+  if (actual !== expected) {
+    throw new Error('dist/dart/at_client.js is not the stripped verified bridge; rebuild with `npm run build`');
+  }
+}

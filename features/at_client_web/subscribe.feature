@@ -201,3 +201,18 @@ Feature: subscribe delivers only genuine events
 
   Scenario: leaves the namespace out of a key that has none and says so
     Then a namespace of null leaves the namespace out and marks noNamespace
+
+  Scenario: subscribe key conformance: plain key
+    Given an open subscription
+    When a notification arrives whose key parts name a plain key
+    Then the event's key carries the name, namespace, recipient and verified sender
+
+  Scenario: subscribe key conformance: dotted owner
+    Given an open subscription
+    When a notification arrives from a dotted owner whose key parts name another owner
+    Then the event's key is owned by the sender as received
+
+  Scenario: subscribe key conformance: no verified sender
+    Given an open subscription
+    When a notification arrives whose from is not an @atSign and then one that is
+    Then only the second notification is yielded

@@ -198,5 +198,5 @@ npm run typecheck && npm run lint && npm test
 npm run build          # copies the bundle to dist/dart/at_client.js
 ```
 
-To use a bundle you built yourself, set `AT_CLIENT_WEB_BUNDLE=/path/to/at_client_web.js` instead of running `ci:prepare`.
+To use a bundle you built yourself, set `AT_CLIENT_WEB_BUNDLE=/path/to/at_client_web.js` instead of running `ci:prepare`. `npm pack` and `npm publish` fail while `AT_CLIENT_WEB_BUNDLE` is set to a non-empty value. A refused `npm pack` leaves that bundle in `dist/` until the next build.
 A scheduled workflow opens a pin bump pull request when a newer bridge release exists; CI then runs the full check against it.

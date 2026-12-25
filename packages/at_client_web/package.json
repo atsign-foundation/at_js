@@ -12,6 +12,13 @@
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "README.md",
@@ -22,7 +29,10 @@
     "lint": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-bundle.mjs",
-    "ci:prepare": "node scripts/fetch-bridge.mjs"
+    "prepack": "npm run build && node scripts/verify-dist.mjs",
+    "prepublishOnly": "node scripts/verify-dist.mjs --publish-guard",
+    "ci:prepare": "node scripts/fetch-bridge.mjs",
+    "pack:check": "npm pack --dry-run"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

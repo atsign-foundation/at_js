@@ -2,6 +2,8 @@
  * Key conformance pins: row by row, what this package does with each kind of
  * caller key on the way out (`notify`), with the bridge rule each row guards
  * cited above it.
+ * The inbound rows cover a plain key, a dotted key owner and an unverified
+ * sender on the way in (`subscribe`).
  *
  * The bridge itself is faked, so these run offline; the citations are to the
  * Dart side the fake stands in for:
@@ -11,19 +13,32 @@
  *   `_canonical` folds both sides).
  * - `session_namespace.dart`: a session namespace is one word, `^\w+$`
  *   (`Regexes.charsInNamespace`), folded to lower case after that check.
+ * - `js/bridge.dart`: the subscribe envelope carries the parsed `keyParts`
+ *   next to the key text, and the sender in `from`, which the package treats as
+ *   the verified owner.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AtClient } from '../src/index.js';
 import { setBridgeLoader, type Bridge, type BridgeOptions, type BridgeSession } from '../src/loader.js';
 import { rejection } from './rejection.js';
 
+type Listener = (payload: unknown) => void;
+
 /** The smallest fake bridge these rows need. */
 function fakeSession() {
+  const listeners: Listener[] = [];
+  const unsubscribe = vi.fn();
   const session = {
     notify: vi.fn(async (_key: string, _value: string) => true),
+    subscribe: vi.fn((_regex: string, listener: Listener) => {
+      listeners.push(listener);
+      return unsubscribe;
+    }),
   };
   return {
     session,
+    listeners,
+    unsubscribe,
   };
 }
 
@@ -175,3 +190,85 @@ for (const row of outbound) {
   });
 }
 
+interface InboundRow {
+  /** The row's full test title. */
+  row: string;
+  /** The key parts the bridge envelope carries. */
+  parts: Record<string, unknown>;
+  /** The notification's `from`, as the bridge's verified sender. */
+  from: unknown;
+  /** The `AtKey` the event must carry; absent when the notification is skipped. */
+  carries?: Record<string, unknown>;
+}
+
+const parts = (over: Record<string, unknown>) => ({
+  name: 'k',
+  namespace: 'tally',
+  sharedWith: '@alice',
+  sharedBy: '@bob',
+  isPublic: false,
+  isCached: false,
+  ...over,
+});
+
+const inbound: InboundRow[] = [
+  // The bridge parses the key; the event is built from its parts, and its
+  // owner is the verified `from`.
+  {
+    row: 'subscribe key conformance: plain key',
+    from: '@bob',
+    parts: parts({}),
+    carries: { key: 'k', namespace: 'tally', sharedWith: '@alice', sharedBy: '@bob' },
+  },
+  // The session already drops a mismatched sharedBy and sends it as `from`'s
+  // canonical form; the package takes the owner from `from` regardless.
+  {
+    row: 'subscribe key conformance: dotted owner',
+    from: '@bobsmith',
+    parts: parts({ sharedBy: '@bob.smith' }),
+    carries: { key: 'k', namespace: 'tally', sharedWith: '@alice', sharedBy: '@bobsmith' },
+  },
+  // The bridge sends `from` in its `@atSign` form; the package skips
+  // one that is not in that form.
+  {
+    row: 'subscribe key conformance: no verified sender',
+    from: 'bob',
+    parts: parts({}),
+  },
+];
+
+for (const row of inbound) {
+  it(row.row, async () => {
+    const client = await AtClient.create({ ...alice, keys });
+    const events = client.subscribe()[Symbol.asyncIterator]();
+    fake.listeners[0]!({
+      id: 'n1',
+      value: 'v',
+      epochMillis: 1,
+      operation: 'update',
+      from: row.from,
+      key: '@alice:k.tally@bob',
+      keyParts: row.parts,
+    });
+    if (row.carries === undefined) {
+      // The skipped notification must not surface: the next event is the one
+      // after it.
+      fake.listeners[0]!({
+        id: 'n2',
+        value: 'v',
+        epochMillis: 2,
+        operation: 'update',
+        from: '@bob',
+        key: 'sentinel.tally@bob',
+        keyParts: parts({ name: 'sentinel', sharedWith: null }),
+      });
+      expect((await events.next()).value.key).toMatchObject({
+        key: 'sentinel',
+        namespace: 'tally',
+        sharedBy: '@bob',
+      });
+      return;
+    }
+    expect((await events.next()).value.key).toEqual(row.carries);
+  });
+}

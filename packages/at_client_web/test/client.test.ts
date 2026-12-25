@@ -10,12 +10,34 @@ import { rejection } from './rejection.js';
 
 type Listener = (payload: unknown) => void;
 
+function fakeCollection() {
+  const watchers: Array<{ onEvent: Listener; onError: Listener }> = [];
+  const stop = vi.fn();
+  const item = { id: 'i1', owner: '@alice', type: 'task', data: { n: 1 }, sharedWith: [], createdAt: 1, expiresAt: 2, availableAt: null };
+  const listing = { items: [item], unreadable: [{ id: 'u1', owner: '@bob', code: 'COLLECTION_ITEM_UNREADABLE' }] };
+  const collection = {
+    create: vi.fn(async () => item),
+    get: vi.fn(async () => item as typeof item | null),
+    list: vi.fn(async () => listing),
+    query: vi.fn(async () => listing),
+    update: vi.fn(async () => item),
+    share: vi.fn(async () => item),
+    remove: vi.fn(async () => null),
+    watch: vi.fn((onEvent: Listener, onError: Listener) => {
+      watchers.push({ onEvent, onError });
+      return stop as () => void;
+    }),
+  };
+  return { collection, watchers, stop, item, listing };
+}
+
 function fakeSession() {
   const listeners: Listener[] = [];
   const errorSinks: Listener[] = [];
   const statusListeners: Array<(status: string) => void> = [];
   const unsubscribe = vi.fn();
   const stopStatus = vi.fn();
+  const col = fakeCollection();
   const session = {
     notify: vi.fn(async () => true),
     subscribe: vi.fn((_regex: string, listener: Listener, onError?: Listener) => {
@@ -28,6 +50,7 @@ function fakeSession() {
       statusListeners.push(listener);
       return stopStatus;
     }),
+    collection: vi.fn(async () => col.collection),
     otp: vi.fn(async () => '123456'),
     pendingEnrollments: vi.fn(async () => []),
     approve: vi.fn(async () => null),
@@ -41,6 +64,7 @@ function fakeSession() {
     statusListeners,
     unsubscribe,
     stopStatus,
+    col,
   };
 }
 
@@ -266,6 +290,13 @@ describe('error mapping', () => {
       code: 'enrollment_in_flight',
       message: 'a decision for this request is already in flight',
     });
+  });
+
+  it('maps COLLECTION_ITEM_TOO_DEEP through unchanged', async () => {
+    const client = await AtClient.create(opts);
+    const tasks = await client.collection<{ n: number }>('tasks', { type: 'task' });
+    fake.col.collection.get.mockRejectedValueOnce({ code: 'COLLECTION_ITEM_TOO_DEEP', message: 'too deep' });
+    expect(await rejection(tasks.get('i1'))).toMatchObject({ code: 'COLLECTION_ITEM_TOO_DEEP' });
   });
 
   it('maps an unknown code or a thrown Error to internal', async () => {
@@ -877,5 +908,223 @@ describe('status', () => {
   it('has no retry', async () => {
     const client = await AtClient.create(opts);
     expect('retry' in client).toBe(false);
+  });
+});
+
+describe('collection', () => {
+  async function open() {
+    const client = await AtClient.create(opts);
+    const tasks = await client.collection<{ n: number }>('tasks', { type: 'task', eventSource: 'both', expiration: 5000 });
+    return { client, tasks };
+  }
+
+  it('passes name and options to the bridge', async () => {
+    await open();
+    expect(fake.session.collection).toHaveBeenCalledWith('tasks', {
+      type: 'task',
+      eventSource: 'both',
+      expiration: 5000,
+    });
+  });
+
+  it('create passes data and options and resolves the item', async () => {
+    const { tasks } = await open();
+    const created = await tasks.create({ n: 1 }, { id: 'i1', sharedWith: ['@bob'] });
+    expect(fake.col.collection.create).toHaveBeenCalledWith({ n: 1 }, { id: 'i1', sharedWith: ['@bob'] });
+    expect(created).toBe(fake.col.item);
+  });
+
+  it('get takes an id string or an address and resolves null for none', async () => {
+    const { tasks } = await open();
+    await tasks.get('i1');
+    await tasks.get({ id: 'i2', owner: '@bob' });
+    expect(fake.col.collection.get.mock.calls).toEqual([[{ id: 'i1' }], [{ id: 'i2', owner: '@bob' }]]);
+    fake.col.collection.get.mockResolvedValueOnce(null);
+    expect(await tasks.get('gone')).toBeNull();
+    expect(fake.col.collection.get).toHaveBeenLastCalledWith({ id: 'gone' });
+  });
+
+  it('list and query resolve items and unreadable', async () => {
+    const { tasks } = await open();
+    const where = [{ path: 'n', op: '>=' as const, value: 1 }];
+    expect(await tasks.list()).toEqual(fake.col.listing);
+    expect(await tasks.query(where)).toEqual(fake.col.listing);
+    expect(fake.col.collection.list).toHaveBeenCalled();
+    expect(fake.col.collection.query).toHaveBeenCalledWith(where);
+  });
+
+  it('update, share and remove pass the address', async () => {
+    const { tasks } = await open();
+    expect(await tasks.update('i1', { n: 2 })).toBe(fake.col.item);
+    expect(await tasks.share({ id: 'i1', owner: '@alice' }, ['@bob'])).toBe(fake.col.item);
+    await tasks.share('i1', ['@bob']);
+    expect(await tasks.remove('i1', { cascade: true })).toBeUndefined();
+    expect(fake.col.collection.update).toHaveBeenCalledWith({ id: 'i1' }, { n: 2 });
+    expect(fake.col.collection.share).toHaveBeenNthCalledWith(1, { id: 'i1', owner: '@alice' }, ['@bob']);
+    expect(fake.col.collection.share).toHaveBeenNthCalledWith(2, { id: 'i1' }, ['@bob']);
+    expect(fake.col.collection.remove).toHaveBeenCalledWith({ id: 'i1' }, { cascade: true });
+    fake.col.collection.remove.mockRejectedValueOnce({ code: 'COLLECTION_FAILED', message: 'boom' });
+    expect(await rejection(tasks.remove('i1'))).toMatchObject({ name: 'AtError', code: 'COLLECTION_FAILED' });
+  });
+
+  it('a collection failure rejects with its code and details', async () => {
+    const { tasks } = await open();
+    fake.col.collection.share.mockRejectedValueOnce({
+      code: 'COLLECTION_PARTIAL_FAILURE',
+      message: 'some writes failed',
+      id: 'i1',
+      owner: '@alice',
+      kind: 'AtKeyException',
+      failures: [{ op: 'update', recipient: '@bob', kind: 'Unknown' }],
+    });
+    const error = await rejection(tasks.share('i1', ['@bob']));
+    expect(error).toMatchObject({
+      code: 'COLLECTION_PARTIAL_FAILURE',
+      message: 'some writes failed',
+      id: 'i1',
+      owner: '@alice',
+      kind: 'AtKeyException',
+      failures: [{ op: 'update', recipient: '@bob', kind: 'Unknown' }],
+    });
+  });
+
+  it('a failed open rejects with the bridge code', async () => {
+    const client = await AtClient.create(opts);
+    fake.session.collection.mockRejectedValueOnce({ code: 'COLLECTION_INVALID_ARGUMENT', message: 'bad' });
+    expect((await rejection(client.collection('x', { type: 't' }))).code).toBe('COLLECTION_INVALID_ARGUMENT');
+  });
+
+  it('item data keeps a prototype-less object as it arrives', async () => {
+    const { tasks } = await open();
+    const data = Object.create(null) as Record<string, unknown>;
+    data['__proto__'] = 'p';
+    fake.col.collection.get.mockResolvedValueOnce({ ...fake.col.item, data } as never);
+    const found = await tasks.get('i1');
+    expect(Object.getPrototypeOf(found!.data)).toBeNull();
+    expect(Object.keys(found!.data)).toEqual(['__proto__']);
+  });
+
+  it('watch delivers events, including unknown ones', async () => {
+    const { tasks } = await open();
+    const events = tasks.watch()[Symbol.asyncIterator]();
+    fake.col.watchers[0]!.onEvent({ type: 'updated', id: 'i1', owner: '@alice' });
+    fake.col.watchers[0]!.onEvent({ type: 'unknown', id: 'i2', owner: '@bob' });
+    expect((await events.next()).value).toEqual({ type: 'updated', id: 'i1', owner: '@alice' });
+    expect((await events.next()).value).toEqual({ type: 'unknown', id: 'i2', owner: '@bob' });
+  });
+
+  it('watch keeps a null owner on a sub-item ancestor', async () => {
+    const { tasks } = await open();
+    const events = tasks.watch()[Symbol.asyncIterator]();
+    const ancestry = [{ id: 'p1', subName: 'comments', owner: null }];
+    fake.col.watchers[0]!.onEvent({ type: 'subItemUpdated', id: 'c1', owner: '@alice', ancestry });
+    const event = (await events.next()).value;
+    expect(event).toEqual({ type: 'subItemUpdated', id: 'c1', owner: '@alice', ancestry });
+    expect((event as { ancestry: unknown }).ancestry).toBe(ancestry);
+  });
+
+  it('watch errors reject one next() and the stream carries on', async () => {
+    const { tasks } = await open();
+    const stream = tasks.watch(); const events = stream[Symbol.asyncIterator]();
+    fake.col.watchers[0]!.onError({ code: 'COLLECTION_FAILED', message: 'boom' });
+    const error = await events.next().then(() => undefined, (e: unknown) => e);
+    expect(error).toBeInstanceOf(AtError);
+    expect(error).toMatchObject({ code: 'COLLECTION_FAILED' });
+    fake.col.watchers[0]!.onError({ code: 'COLLECTION_FAILED', message: 'boom' });
+    await expect((async () => { for await (const _ of stream); })()).rejects.toMatchObject({
+      name: 'AtError',
+      code: 'COLLECTION_FAILED',
+    });
+    expect(fake.col.stop).not.toHaveBeenCalled();
+    fake.col.watchers[0]!.onEvent({ type: 'updated', id: 'i1', owner: '@alice' });
+    expect((await events.next()).value).toEqual({ type: 'updated', id: 'i1', owner: '@alice' });
+  });
+
+  it('breaking out of watch stops it once', async () => {
+    const { tasks } = await open();
+    const events = tasks.watch();
+    fake.col.watchers[0]!.onEvent({ type: 'updated', id: 'i1', owner: '@alice' });
+    for await (const _ of events) break;
+    expect(fake.col.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('an error thrown by the loop body stops the watch once', async () => {
+    const { tasks } = await open();
+    const events = tasks.watch();
+    fake.col.watchers[0]!.onEvent({ type: 'updated', id: 'i1', owner: '@alice' });
+    await expect((async () => { for await (const _ of events) throw new Error('app'); })()).rejects.toThrow('app');
+    expect(fake.col.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('close still closes the session when a watch stop throws', async () => {
+    const { client, tasks } = await open();
+    tasks.watch();
+    fake.col.stop.mockImplementationOnce(() => { throw new Error('stop'); });
+    await client.close();
+    expect(fake.col.stop).toHaveBeenCalledTimes(1);
+    expect(fake.session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('a watch the bridge cannot start throws its AtError', async () => {
+    const { tasks } = await open();
+    fake.col.collection.watch.mockReturnValueOnce({ code: 'closed', message: 'gone' } as never);
+    expect(() => tasks.watch()).toThrow(expect.objectContaining({ name: 'AtError', code: 'closed' }));
+    fake.col.collection.watch.mockImplementationOnce(() => {
+      throw { code: 'closed', message: 'gone' };
+    });
+    expect(() => tasks.watch()).toThrow(expect.objectContaining({ name: 'AtError', code: 'closed' }));
+  });
+
+  it('close ends open watches', async () => {
+    const { client, tasks } = await open();
+    const events = tasks.watch()[Symbol.asyncIterator]();
+    const waiting = events.next();
+    await client.close();
+    expect(await waiting).toEqual({ done: true, value: undefined });
+    expect(fake.col.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('every operation rejects closed after close, without touching the bridge', async () => {
+    const { client, tasks } = await open();
+    await client.close();
+    for (const call of [
+      () => tasks.create({ n: 1 }),
+      () => tasks.get('i1'),
+      () => tasks.list(),
+      () => tasks.query([]),
+      () => tasks.update('i1', { n: 2 }),
+      () => tasks.share('i1', ['@bob']),
+      () => tasks.remove('i1'),
+    ]) {
+      expect((await rejection(call())).code).toBe('closed');
+    }
+    expect(() => tasks.watch()).toThrow(expect.objectContaining({ code: 'closed' }));
+    expect((await rejection(client.collection('x', { type: 't' }))).code).toBe('closed');
+    expect(fake.col.collection.create).not.toHaveBeenCalled();
+    for (const method of ['get', 'list', 'query', 'update', 'share', 'remove', 'watch'] as const) {
+      expect(fake.col.collection[method]).not.toHaveBeenCalled();
+    }
+    expect(fake.session.collection).toHaveBeenCalledTimes(1);
+  });
+
+  it('a watch that buffers past the cap stops and rejects with overflow', async () => {
+    const { tasks } = await open();
+    const events = tasks.watch()[Symbol.asyncIterator]();
+    for (let i = 0; i <= MAX_BUFFERED_EVENTS; i++) {
+      fake.col.watchers[0]!.onEvent({ type: 'updated', id: 'i1', owner: '@alice' });
+    }
+    expect(fake.col.stop).toHaveBeenCalledTimes(1);
+    await expect(events.next()).rejects.toMatchObject({
+      name: 'AtError',
+      code: 'overflow',
+      message: 'the subscription buffered more than 4096 events',
+    });
+    expect(await events.next()).toEqual({ done: true, value: undefined });
+  });
+
+  it('watch registers when it is called', async () => {
+    const { tasks } = await open();
+    tasks.watch();
+    expect(fake.col.collection.watch).toHaveBeenCalledTimes(1);
   });
 });

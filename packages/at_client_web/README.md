@@ -7,6 +7,7 @@ atPlatform client for browsers.
 - Open a session from an atSign's `.atKeys` document and follow the connection status.
 - Send notifications to other atSigns.
 - Receive notifications.
+- Work with collections.
 
 ## Install
 
@@ -55,6 +56,8 @@ The `namespace` option is the namespace of keys that give none: a key's own `nam
 
 `subscribe(regex?)` registers when called, buffers up to 4096 events and stream errors, and ends when you leave the loop with `break` or `return`, call the iterator's `return()`, or call `close()`; a stream error thrown out of a `for await` loop does not end the subscription. On overflow the subscription ends, buffered events are discarded, and `next()` rejects with `AtError('overflow')`; subscribe again to resume. Events and stream errors arrive from `next()` in arrival order, so an error can follow or precede buffered events; each rejects one `next()` and the stream carries on. The bridge drops a notification whose key is malformed, does not match this subscription or sender, or is addressed to another recipient, and drops echoes of sends that were reported delivered, remembering the last 1024 ids; a send reported `false` may be delivered back to you. Each event's key owner (`sharedBy`) is the verified sender (`event.from`), not the owner spelled in the key text; a notification whose `from` is not an `@atSign` is skipped. The bridge sends an event's `value`, when present, as a string and its `key` with the name and atSigns in lowercase. Without `regex` it matches the client's namespace, lowercased; an empty regex is passed through and matches every namespace. A `regex` the bridge refuses throws `AtError('invalid_argument')`. Each event carries an `AtKey`.
 
+**Notifications sent while the tab is closed or reloading are never delivered.** Listening starts with the first `subscribe` of an open session, or its first `collection()` whose `eventSource` is not `data`. Once listening has started, a notification that arrives while no subscription is open is not delivered later.
+
 ## Closing
 
 | Call | Resolves |
@@ -62,6 +65,48 @@ The `namespace` option is the namespace of keys that give none: a key's own `nam
 | `close()` | nothing. Closes the bridge session once; every call — concurrent or later, success or failure — returns the same promise, so a close that failed keeps rejecting instead of reporting success |
 
 `close()` also ends every open `subscribe` iterator.
+`close()` also ends every open `watch`.
+
+## Collections
+
+```ts
+type Task = { title: string; done: boolean };
+
+const tasks = await client.collection<Task>('tasks', { type: 'task', eventSource: 'both' });
+
+const item = await tasks.create({ title: 'ship', done: false }, { sharedWith: ['@bob'] });
+await tasks.get(item.id);
+await tasks.list();
+await tasks.query([{ path: 'done', op: '==', value: false }]);
+await tasks.update(item.id, { title: 'ship', done: true });
+await tasks.share(item.id, ['@carol']);
+await tasks.remove(item.id);
+
+async function watchTasks() {
+  for await (const event of tasks.watch()) {
+    console.log(event.type, event.id, event.owner); // 'unknown' covers event kinds this version does not know
+  }
+}
+
+void watchTasks().catch((error) => console.error(error));
+```
+
+| Call | Resolves |
+|---|---|
+| `create(data, opts?)` | the created `Item<T>` |
+| `get(idOrAddress)` | the `Item<T>`, or `null` |
+| `list()` / `query(where)` | `{ items, unreadable }`; records this device cannot read are listed in `unreadable`; a read that fails in transit rejects `COLLECTION_FAILED` |
+| `update(idOrAddress, data)` / `share(idOrAddress, atSigns)` | the updated `Item<T>` |
+| `remove(idOrAddress, opts?)` | nothing |
+| `watch()` | an `AsyncIterable<CollectionEvent>`. Each event's `type` is one of `updated`, `deleted`, `readReceipt`, `subItemUpdated`, `subItemDeleted` or `unknown` — the kinds the pinned bridge can deliver; an event of any other kind arrives as `unknown` with the other fields the bridge sent (for a kind the bridge does not know, type, id and owner). The `updated` event carries the type, id and owner only, so `get` the item to read it |
+
+A `watch` buffers up to 4096 events and stream errors, and ends the same way as a subscription on overflow and on `close`. `eventSource` in `collection()` picks what `watch` follows: `data`, `notifs` or `both` (the default); a write made through the same collection is delivered with any of them; with `both` one change can arrive twice.
+
+Item `data` is an object with no prototype, and so are the objects nested in it, so a field named `__proto__` or `toString` is data; `{ ...item.data }` gives a plain object with the same fields. Items you create expire after 7 days unless the `expiration` option (milliseconds) says otherwise.
+A value of the wrong type or shape, or an address `owner` that is not an atSign, rejects `invalid_argument`; a well-formed value the collection refuses, or a `where` clause whose path, operator or value it refuses, rejects `COLLECTION_INVALID_ARGUMENT`.
+Collection names and item ids are lowercased. A new item id is 1 to 64 characters of a-z, 0-9, `-` and `_`, starting with a letter or digit. A name takes ASCII letters and digits, `-`, `_`, single inner dots, `'`, `"`, `*`, and certain symbols and emoji; other characters may be refused. Reopening a namespace with another type, or the same `eventSource` with another expiration, rejects `COLLECTION_INVALID_ARGUMENT`.
+
+Writes to the same item made through one client run one at a time. Writes from different tabs or devices are not coordinated and raise no conflict error, so one can silently overwrite another, a recipient's copy can end up different from yours, and a removed item can come back. Here a write is `update`, `share`, `remove`, or `create` with your own id.
 
 ## Connection status
 
@@ -85,6 +130,8 @@ On a session opened with the atSign's primary keys, or with an enrollment holdin
 
 A call returning a promise rejects with an `AtError`; `onStatus` throws one synchronously, and `status` is a plain getter. Branch on `error.code`, never on the message.
 `subscribe` also throws one synchronously; a `regex` the bridge refuses throws `invalid_argument`, not a rejected promise.
+A collection's `watch` throws one synchronously too.
+Collection failures may also carry `id`, `owner`, `kind` and `failures`.
 
 The set of codes is open: a later release may add codes. Give every `switch` or `if` chain on `error.code` a default branch for codes it does not list. A code this release does not know is reported as `internal`.
 
@@ -105,11 +152,14 @@ The set of codes is open: a later release may add codes. Give every `switch` or 
 | `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document, or the bridge refused a `notify` key text, or a received notification whose key parts are missing or malformed rejects that `next()` |
 | `invalid_argument` | A caller mistake: a malformed argument or `atSign`, a `notify` key with a locally refused field, `create`'s options being `null` or not an object, the passkey options, a missing or invalid `namespace`, or missing or mistyped `keys`. The message names the parameter or field, never its value |
 | `internal` | Anything else, including a bundle that could not be fetched or did not install the bridge |
-| `overflow` | A subscription buffered more than 4096 events or stream errors; it ended and its buffer was discarded |
+| `overflow` | A subscription or a `watch` buffered more than 4096 events or stream errors; it ended and its buffer was discarded |
+| `COLLECTION_*` | Collection failures: `INVALID_ARGUMENT`, `ITEM_NOT_FOUND`, `ITEM_NOT_OWNER`, `ITEM_ALREADY_EXISTS`, `ITEM_HAS_SUB_ITEMS`, `ITEM_UNREADABLE`, `ITEM_TOO_DEEP`, `TYPE_MISMATCH`, `ITEM_WRONG_TYPE`, `PARTIAL_FAILURE`, `FAILED` |
 
 After `close`, `onStatus` throws `AtError('closed')` synchronously and `otp`, `pendingEnrollments`, `approve` and `deny` reject with `AtError('closed')`. `close()` returns the same promise, and `status` still returns the last state.
 `notify` after `close` also rejects with `AtError('closed')`.
 `subscribe` after `close` also throws it synchronously.
+A collection's `watch` after `close` also throws it synchronously.
+`collection` and the collection operations other than `watch` reject with `AtError('closed')` after `close`.
 
 ## Requirements
 

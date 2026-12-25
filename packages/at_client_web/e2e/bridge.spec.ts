@@ -68,6 +68,15 @@ async function createFailure(
   }, options);
 }
 
+/** The public throwaway `.atKeys` fixture as JSON text, with [field] removed when given. */
+function fixtureText(field?: string): string {
+  const doc = JSON.parse(
+    readFileSync(join(root, 'test/fixtures/legacy.atKeys.json'), 'utf8'),
+  ) as Record<string, unknown>;
+  if (field !== undefined) delete doc[field];
+  return JSON.stringify(doc);
+}
+
 /** A create that fails in the page, with the common options filled in. */
 async function failedCreate(
   page: import('@playwright/test').Page,
@@ -303,4 +312,49 @@ test('AtClient exposes no passkey entry points', async ({ page }) => {
     };
   });
   expect(surface).toEqual({ create: 'function', passkey: [] });
+});
+
+const missingKeyCases = [
+  { field: 'aesPkamPublicKey', message: 'the keys cannot be used' },
+  { field: 'aesPkamPrivateKey', message: 'keys hold no usable credential' },
+];
+
+for (const { field, message } of missingKeyCases) {
+  test(`a keys document missing ${field} rejects bad_key and sends no request`, async ({ page, guard }) => {
+    const requests: string[] = [];
+    page.on('request', (request) => requests.push(request.url()));
+    const failure = await failedCreate(page, { keys: fixtureText(field) });
+    expect(failure.isAtError).toBe(true);
+    expect(failure.code).toBe('bad_key');
+    expect(failure.message).toContain(message);
+    expect(requests.filter((url) => new URL(url).origin !== new URL(page.url()).origin)).toEqual([]);
+    expect(guard.blocked).toEqual([]);
+    expect(guard.sockets).toEqual([]);
+
+    // Control: the same fixture with no field removed passes the key check and
+    // reaches the root server, which the guard records and blocks.
+    const intact = await failedCreate(page, { keys: fixtureText() });
+    expect(intact.code).toBe('offline');
+    expect(guard.blocked).toContain('https://root.atsign.org:64/@alice');
+    guard.drain();
+  });
+}
+
+test('a passphrase-protected keys document rejects bad_key and sends no request', async ({ page, guard }) => {
+  const requests: string[] = [];
+  page.on('request', (request) => requests.push(request.url()));
+  // The SDK's passphrase envelope: ciphertext and its parameters, no key fields.
+  const envelope = {
+    v: 1,
+    content: Buffer.alloc(64, 1).toString('base64'),
+    iv: Buffer.alloc(16, 2).toString('base64'),
+    hashingAlgoType: 'argon2id',
+    salt: Buffer.alloc(16, 3).toString('base64'),
+  };
+  const failure = await failedCreate(page, { keys: JSON.stringify(envelope) });
+  expect(failure.isAtError).toBe(true);
+  expect(failure.code).toBe('bad_key');
+  expect(requests.filter((url) => new URL(url).origin !== new URL(page.url()).origin)).toEqual([]);
+  expect(guard.blocked).toEqual([]);
+  expect(guard.sockets).toEqual([]);
 });

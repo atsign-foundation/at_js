@@ -1,0 +1,1 @@
+`legacy.atKeys.json` is written by the real Dart writer (`FileAtKeysIo`, which self-encrypts the four legacy fields); `legacy.plain.json` is the matching `AtKeys.toJson()`. Both were generated from an at_client_sdk checkout, with throwaway RSA-2048 pairs and a 32-byte self-encryption key generated for this fixture and never used anywhere.

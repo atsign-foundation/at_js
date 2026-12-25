@@ -149,7 +149,7 @@ The set of codes is open: a later release may add codes. Give every `switch` or 
 | `unsupported` | Not a browser, not a secure context, a pairing call without `__manage`, or a key type the bridge cannot use at `create` |
 | `storage_failed` | The browser storage failed |
 | `already_open` | The atSign is already open as this enrollment in this page, or its store is held by another client |
-| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document, or the bridge refused a `notify` key text, or a received notification whose key parts are missing or malformed rejects that `next()` |
+| `bad_key` | The keys are not valid JSON or not a usable `.atKeys` document, including a `.atKeys` file the SDK writes whose self-encrypted key fields cannot be decrypted (no `selfEncryptionKey`, one that is not a base64 string or not 16 or 32 bytes, or a field that does not decrypt to a key; the message names the field or `selfEncryptionKey`, never key text), or the bridge refused a `notify` key text, or a received notification whose key parts are missing or malformed rejects that `next()`. Any of the four RSA key fields over 16384 characters, plain or self-encrypted, is refused with `bad_key`. So is a `selfEncryptionKey` over 64 characters when a field needs decrypting. |
 | `invalid_argument` | A caller mistake: a malformed argument or `atSign`, a `notify` key with a locally refused field, an invalid `subscribe` regex, `create`'s options being `null` or not an object, the passkey options, a missing or invalid `namespace`, or missing or mistyped `keys`. The message names the parameter or field, never its value |
 | `internal` | Anything else, including a bundle that could not be fetched or did not install the bridge |
 | `overflow` | A subscription or a `watch` buffered more than 4096 events or stream errors; it ended and its buffer was discarded |
@@ -177,7 +177,7 @@ A collection's `watch` after `close` also throws it synchronously.
 
 ## Limits
 
-- Keys come from a `.atKeys` document: the plaintext JSON, or the flat shape of the key fields. Documents whose key fields are self-encrypted are not decrypted in the browser.
+- Keys come from a `.atKeys` document: the `.atKeys` file the SDK writes, or the plain JSON. Each of the four RSA key fields present is base64 of a DER SEQUENCE, or encrypted under the document's `selfEncryptionKey`; `selfEncryptionKey` and `apkamSymmetricKey` are raw AES keys. `create` decrypts the four self-encrypted key fields in the browser with WebCrypto, under the `selfEncryptionKey` beside them (16 or 32 bytes; a 24-byte key is rejected). Passphrase-protected `.atKeys` files are not supported yet.
 - The connection status is classified when the connection changes state. The bridge listens to the browser online/offline events and emits when the status they give differs from the last one.
 - No passkey sign-in, onboarding or enrollment of new browsers.
 - Browser only; there is no Node runtime.

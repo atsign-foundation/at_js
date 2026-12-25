@@ -2,6 +2,7 @@ import {
   AtError,
   toAtError,
 } from './error.js';
+import { readAtKeysDocument } from './keys-file.js';
 import {
   keyFromParts,
   toKeyText,
@@ -48,9 +49,13 @@ export interface AtClientOptions {
    */
   namespace?: string;
   /**
-   * The atSign's `.atKeys` document, as its JSON text or as an object. It
-   * must be the plain document: a keys file whose fields are encrypted
-   * with the atSign's self-encryption key is not readable in a browser.
+   * The atSign's `.atKeys` document, as its JSON text or as an object: the
+   * `.atKeys` file the SDK writes as it is, or the plain document. Each of
+   * the four RSA key fields present is base64 of a DER SEQUENCE, or encrypted
+   * under the document's `selfEncryptionKey`; `selfEncryptionKey` and
+   * `apkamSymmetricKey` are raw AES keys. The four fields the SDK encrypts are
+   * decrypted in the browser. Passphrase-protected files are not supported
+   * yet.
    */
   keys: string | Record<string, unknown>;
   /** The atDirectory to look atSigns up at, `host` or `host:port` (port 64 by default); `root.atsign.org` when left out. */
@@ -131,6 +136,16 @@ async function bridged<T>(call: () => Promise<T>): Promise<T> {
     return await call();
   } catch (error) {
     throw toAtError(error);
+  }
+}
+
+/** The `.atKeys` document for [keys]; an `AtError` passes through, anything else becomes `bad_key`. */
+async function readKeys<T>(keys: T): Promise<T> {
+  try {
+    return await readAtKeysDocument(keys);
+  } catch (error) {
+    if (error instanceof AtError) throw error;
+    throw new AtError('AtKeys: the keys document could not be read; expected the .atKeys JSON text or an object', 'bad_key');
   }
 }
 
@@ -220,6 +235,7 @@ export class AtClient {
   static async create(opts: AtClientOptions): Promise<AtClient> {
     requireSecureBrowser();
     const options = bridgeOptions(opts);
+    options.keys = await readKeys(options.keys);
     const session = await bridged(async () => (await loadBridge()).create(options));
     return new AtClient(
       session,

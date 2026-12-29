@@ -4,6 +4,7 @@
 
 /package.json             @gkc @cpswan @srieteja
 /tools/*/package.json     @gkc @cpswan @srieteja
+/packages/*/package.json  @gkc @cpswan @srieteja
 /.node-version            @gkc @cpswan @srieteja
 /.github/dependabot.yml   @gkc @cpswan @srieteja
 /.github/workflows/       @gkc @cpswan @srieteja

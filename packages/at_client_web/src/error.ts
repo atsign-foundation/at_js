@@ -1,5 +1,5 @@
 /**
- * The `COLLECTION_*` codes the bridge manifest lists.
+ * The `COLLECTION_*` codes the bridge reports.
  */
 export type CollectionErrorCode =
   | 'COLLECTION_INVALID_ARGUMENT'

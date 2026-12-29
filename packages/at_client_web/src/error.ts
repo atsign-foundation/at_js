@@ -55,29 +55,35 @@ export type AtErrorCode =
   /** A key or the `.atKeys` document is malformed. */
   | 'bad_key'
   /**
-   * A caller mistake. The message names the parameter, never its value.
-   * - a malformed argument or an invalid namespace
+   * A caller mistake, such as a malformed argument or an invalid namespace.
+   * The message names the parameter, never its value.
    */
   | 'invalid_argument'
   /**
    * The package's own code; the bridge never reports it.
+   * Reserved for a subscription whose buffer of unread events fills up.
+   * This version has no subscriptions, so nothing reports it yet.
    */
   | 'overflow'
   | CollectionErrorCode;
 
 /** One key-level write that failed. */
 export interface AtErrorFailure {
-  op: string;
+  /** The write that failed, as the bridge reports it: `put` or `delete`. */
+  readonly op: string;
   /** The atSign the failed copy was for. */
-  recipient: string;
-  kind: string;
+  readonly recipient: string;
+  /** The underlying error's type, as the bridge reports it: a name it knows, or `Unknown`. */
+  readonly kind: string;
 }
 
 /** The details an `AtError` may carry beyond its code. */
 export interface AtErrorDetails {
+  /** The item the failure is about. */
   id?: string;
+  /** The atSign that owns that item. */
   owner?: string;
-  /** For `COLLECTION_FAILED` and each failure: the underlying error's type. */
+  /** The underlying error's type, when the bridge reports one for a collection failure: a name it knows, or `Unknown`. */
   kind?: string;
   /** For `COLLECTION_PARTIAL_FAILURE`: one entry per failed write. */
   failures?: AtErrorFailure[];
@@ -87,10 +93,10 @@ export interface AtErrorDetails {
 export class AtError extends Error implements AtErrorDetails {
   /** Which failure this is; see `AtErrorCode`. */
   readonly code: AtErrorCode;
-  id?: string;
-  owner?: string;
-  kind?: string;
-  failures?: AtErrorFailure[];
+  readonly id?: string;
+  readonly owner?: string;
+  readonly kind?: string;
+  readonly failures?: AtErrorFailure[];
 
   constructor(message: string, code: AtErrorCode, details: AtErrorDetails = {}) {
     super(message);

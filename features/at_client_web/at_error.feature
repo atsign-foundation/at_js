@@ -14,3 +14,8 @@ Feature: AtError, the error the package reports
     Given only a message and a code
     When an AtError is made
     Then its id, owner, kind and failures are undefined
+
+  Scenario: TypeScript refuses to reassign the fields of an AtError or of a failed write
+    Given an AtError and one of its failed writes
+    When code assigns to the error's code, id, owner, kind or failures, or to the write's op, recipient or kind
+    Then the type check refuses each assignment

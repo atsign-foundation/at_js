@@ -4,7 +4,7 @@
 
 Sections below fill in as features land.
 
-atPlatform client for browsers.
+Atsign client for browsers.
 
 ## Install
 

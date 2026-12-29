@@ -1,8 +1,9 @@
 # Default: Gary or Srie reviews every path not listed below.
 *                         @gkc @srieteja
 
-# Version bumps, workspace manifests and Dependabot changes are handled
-# between Srie and Chris.
+# Version bumps, workspace manifests and Dependabot changes to the paths below
+# are handled between Srie and Chris. Lockfile-only changes go to the default
+# owners.
 /package.json             @cpswan @srieteja
 /tools/*/package.json     @cpswan @srieteja
 /.node-version            @cpswan @srieteja

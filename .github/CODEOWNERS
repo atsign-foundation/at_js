@@ -1,11 +1,9 @@
-# Default: Gary or Srie reviews every path not listed below.
+# Gary or Srie can approve any path. Chris can also approve the manifest, CI,
+# Node version and Dependabot paths below.
 *                         @gkc @srieteja
 
-# Version bumps, workspace manifests and Dependabot changes are handled
-# between Srie and Chris.
-/package.json             @cpswan @srieteja
-/package-lock.json        @cpswan @srieteja
-/tools/*/package.json     @cpswan @srieteja
-/.node-version            @cpswan @srieteja
-/.github/dependabot.yml   @cpswan @srieteja
-/.github/workflows/       @cpswan @srieteja
+/package.json             @gkc @cpswan @srieteja
+/tools/*/package.json     @gkc @cpswan @srieteja
+/.node-version            @gkc @cpswan @srieteja
+/.github/dependabot.yml   @gkc @cpswan @srieteja
+/.github/workflows/       @gkc @cpswan @srieteja

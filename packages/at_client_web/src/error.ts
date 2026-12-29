@@ -86,7 +86,7 @@ export interface AtErrorDetails {
 /** The error this package reports; branch on `code`. */
 export class AtError extends Error implements AtErrorDetails {
   /** Which failure this is; see `AtErrorCode`. */
-  code: AtErrorCode;
+  readonly code: AtErrorCode;
   id?: string;
   owner?: string;
   kind?: string;

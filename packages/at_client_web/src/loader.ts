@@ -18,7 +18,7 @@ export interface BridgeEnrollment {
   namespaces: Record<string, string>;
 }
 
-/** The options the bridge takes. */
+/** The options the bridge takes; its passkey options are left out on purpose, as this package does not support passkeys. */
 export interface BridgeOptions {
   atSign: string;
   namespace: string;

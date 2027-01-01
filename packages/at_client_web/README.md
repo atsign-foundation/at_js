@@ -53,9 +53,9 @@ The package ships a dart2js bundle (the bridge) built from [`packages/at_client_
 ```sh
 npm ci                 # from the repository root; the package is an npm workspace
 cd packages/at_client_web
-npm run ci:prepare     # needs the GitHub CLI (gh); downloads and verifies the pinned bundle and manifest into .bridge/
+npm run ci:prepare     # needs GitHub CLI (gh) 2.68.0 or later, signed in (`gh auth login`, or GH_TOKEN set as CI does); downloads and verifies the pinned bundle and manifest into .bridge/
 npm run typecheck && npm run lint && npm test
 npm run build          # copies the bundle to dist/dart/at_client.js
 ```
 
-To build from a bundle you built yourself, set `AT_CLIENT_WEB_BUNDLE=/path/to/at_client_web.js`. `npm test` still needs `ci:prepare`, for the release's manifest.
+To build from a bundle you built yourself, set `AT_CLIENT_WEB_BUNDLE=/path/to/at_client_web.js`; the build warns that its checksum is not checked. `npm test` still needs `ci:prepare`, for the release's manifest.

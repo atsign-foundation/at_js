@@ -102,7 +102,8 @@ export function requireGhSuccess(args, result) {
   }
 }
 
-const GH_MIN_VERSION = '2.49.0';
+// The first release whose `attestation verify` has --source-ref.
+const GH_MIN_VERSION = '2.68.0';
 const ATTESTATION_FLAGS = ['--source-ref', '--deny-self-hosted-runners'];
 const GH_VERSION_LINE = /^gh version (\S+)/;
 

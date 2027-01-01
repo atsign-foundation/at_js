@@ -35,7 +35,7 @@ type CommandRunner = (command: string, args: string[]) => CommandResult;
 function gh(calls: string[][], released = manifest, fails?: (args: string[]) => boolean): CommandRunner {
   return (_command, args) => {
     calls.push(args);
-    if (args[0] === '--version') return { status: 0, stdout: 'gh version 2.49.0\n' };
+    if (args[0] === '--version') return { status: 0, stdout: 'gh version 2.68.0\n' };
     if (args[2] === '--help') return { status: 0, stdout: '--source-ref --deny-self-hosted-runners' };
     if (args[0] === 'release') {
       const asset = args[args.indexOf('-p') + 1] as string;

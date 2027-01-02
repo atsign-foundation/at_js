@@ -24,7 +24,12 @@ Feature: The build uses only the bridge release pinned in bridge.ref
     When the bridge is fetched with an injected runner
     Then it throws naming the gh command and leaves neither file
 
+  Scenario: fetch-bridge keeps both files when it refuses gh
+    Given existing bridge files and a gh that cannot run or lacks an attestation flag
+    When the bridge is fetched with an injected runner
+    Then it throws before any download and leaves both files as they were
+
   Scenario: copy-bundle rejects a fetched bundle whose sha256 differs from bridge.ref
     Given a fetched bundle whose sha256 differs from the pinned one
     When the build verifies its source
-    Then it throws a checksum mismatch and the bundle is removed
+    Then it throws a checksum mismatch naming npm run ci:prepare and the bundle is removed

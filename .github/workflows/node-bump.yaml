@@ -19,7 +19,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,5 +64,3 @@ jobs:
             --title "ci: bump Node to $version" \
             --body "Weekly bump to Node $version, the newest patch of this major past the cooldown."
           trap - EXIT
-          # Events made with GITHUB_TOKEN don't trigger workflows, so start CI on the bump branch explicitly.
-          gh workflow run ci.yaml --repo "$REPO" --ref "$branch"

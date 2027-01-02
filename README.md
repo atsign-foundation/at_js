@@ -73,7 +73,7 @@ JavaScript packages live in an npm workspace (`packages/*`, `tools/*`); Node 26 
 
 ```sh
 npm ci
-npm run ci:prepare --workspaces --if-present   # needs the GitHub CLI (gh); run before test and build
+npm run ci:prepare --workspaces --if-present   # run before test and build
 npm run typecheck --workspaces --if-present
 npm run lint --workspaces --if-present
 npm run test --workspaces --if-present
@@ -82,6 +82,8 @@ npx playwright install --with-deps chromium   # once
 npm run e2e --workspaces --if-present
 features/check_scenarios.sh                    # prints nothing when every scenario has a test
 ```
+
+`ci:prepare` downloads the bridge release pinned in `packages/at_client_web/bridge.ref` and verifies its checksums and build attestations. It needs the [GitHub CLI](https://cli.github.com) (`gh`) 2.68.0 or later, signed in with `gh auth login` or a `GH_TOKEN`.
 
 A weekly job (`.github/workflows/node-bump.yaml`, a short shell script inline in the workflow) opens a PR that moves `.node-version` to the newest patch of the same Node major once it is at least 7 full days old (a release counts from the end of its listed UTC day); it never crosses a major.
 

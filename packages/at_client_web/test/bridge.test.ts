@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { sha256Hex } from '../scripts/bridge-lib.mjs';
@@ -28,7 +28,7 @@ function root(sha256 = sha256Hex(Buffer.from(bundle))): string {
   return dir;
 }
 
-type CommandResult = { status: number; stdout?: string };
+type CommandResult = { status: number | null; stdout?: string };
 type CommandRunner = (command: string, args: string[]) => CommandResult;
 
 /** A gh that can attest; its downloads write `released` for the manifest and `bundle` otherwise. */
@@ -52,6 +52,20 @@ async function loadFetchBridge(): Promise<(options: { run: CommandRunner; root: 
 }
 
 describe('fetchBridge', () => {
+  it('fetch-bridge places both files once each passes its checksum and attestation', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const dir = root();
+    const calls: string[][] = [];
+
+    expect(fetchBridge({ run: gh(calls), root: dir })).toBe(join(dir, '.bridge', BUNDLE));
+
+    expect(readdirSync(join(dir, '.bridge')).sort()).toEqual([BUNDLE, MANIFEST]);
+    expect(readFileSync(join(dir, '.bridge', BUNDLE), 'utf8')).toBe(bundle);
+    expect(readFileSync(join(dir, '.bridge', MANIFEST), 'utf8')).toBe(manifest);
+    const attested = calls.filter((args) => args[0] === 'attestation' && args[2] !== '--help');
+    expect(attested.map((args) => basename(args[2] as string))).toEqual([BUNDLE, MANIFEST]);
+  });
+
   it('fetch-bridge rejects a bundle whose sha256 differs from bridge.ref before attesting it', async () => {
     const fetchBridge = await loadFetchBridge();
     const dir = root(sha256Hex(Buffer.from('other')));
@@ -94,26 +108,79 @@ describe('fetchBridge', () => {
       expect(readdirSync(join(dir, '.bridge')), asset).toEqual([]);
     }
   });
+
+  it('fetch-bridge keeps both files when it refuses gh', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const calls: string[][] = [];
+    const able = gh(calls);
+    const refused: [CommandRunner, RegExp][] = [
+      [(c, args) => (args[2] === '--help' ? { status: 0, stdout: '--source-ref' } : able(c, args)), / is missing --deny-/],
+      [(_command, args) => (calls.push(args), { status: null }), /^cannot run gh: /],
+    ];
+    for (const [run, message] of refused) {
+      const dir = root();
+
+      expect(() => fetchBridge({ run, root: dir })).toThrow(message);
+
+      expect(calls.some((args) => args[0] === 'release')).toBe(false);
+      for (const name of [BUNDLE, MANIFEST]) {
+        expect(readFileSync(join(dir, '.bridge', name), 'utf8')).toBe(`existing ${name}`);
+      }
+    }
+  });
 });
 
 describe('copy-bundle script', () => {
   const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
-  it('copy-bundle rejects a fetched bundle whose sha256 differs from bridge.ref', () => {
-    const dir = root();
+  /** Runs a copy of the script in `dir`; `local` sets AT_CLIENT_WEB_BUNDLE, which is otherwise unset. */
+  function copyBundle(dir: string, local?: string) {
     mkdirSync(join(dir, 'scripts'));
     for (const name of ['copy-bundle.mjs', 'bridge-lib.mjs']) {
       copyFileSync(join(scriptsDir, name), join(dir, 'scripts', name));
     }
     const env = { ...process.env };
     delete env.AT_CLIENT_WEB_BUNDLE;
+    if (local !== undefined) env.AT_CLIENT_WEB_BUNDLE = local;
+    return spawnSync(process.execPath, [join(dir, 'scripts', 'copy-bundle.mjs')], { cwd: dir, env, encoding: 'utf8' });
+  }
+
+  const built = (dir: string) => join(dir, 'dist', 'dart', 'at_client.js');
+
+  it('copy-bundle copies the pinned bundle without its source map comment', () => {
+    // As released: a blank line precedes the comment, and stays.
+    const released = `${bundle}\n//# sourceMappingURL=at_client_web.js.map\n`;
+    const dir = root(sha256Hex(Buffer.from(released)));
+    writeFileSync(join(dir, '.bridge', BUNDLE), released);
+
+    const result = copyBundle(dir);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(readFileSync(built(dir), 'utf8')).toBe(`${bundle}\n`);
+  });
+
+  it('copy-bundle copies the AT_CLIENT_WEB_BUNDLE bundle and warns that its checksum is not checked', () => {
+    const dir = root();
+    const local = join(dir, 'local.js');
+    writeFileSync(local, 'local bundle\n');
+
+    const result = copyBundle(dir, local);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(`warning: the checksum of ${local} (AT_CLIENT_WEB_BUNDLE) is not checked`);
+    expect(readFileSync(built(dir), 'utf8')).toBe('local bundle\n');
+  });
+
+  it('copy-bundle rejects a fetched bundle whose sha256 differs from bridge.ref', () => {
+    const dir = root();
 
     // The seeded bundle is not the pinned one.
-    const result = spawnSync(process.execPath, [join(dir, 'scripts', 'copy-bundle.mjs')], { cwd: dir, env, encoding: 'utf8' });
+    const result = copyBundle(dir);
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('checksum mismatch');
+    expect(result.stderr).toMatch(/checksum mismatch for at_client_web\.js: .*; run `npm run ci:prepare`/);
     expect(existsSync(join(dir, '.bridge', BUNDLE))).toBe(false);
-    expect(existsSync(join(dir, 'dist', 'dart', 'at_client.js'))).toBe(false);
+    expect(existsSync(built(dir))).toBe(false);
   });
 });

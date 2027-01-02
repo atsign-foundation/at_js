@@ -6,13 +6,15 @@ import { basename, resolve } from 'node:path';
 export const BRIDGE_REPO = 'atsign-foundation/at_client_sdk';
 export const BRIDGE_ASSET = 'at_client_web.js';
 export const BRIDGE_MANIFEST = 'bridge-manifest.json';
+/** The release's checksum list: one `<sha256>  <asset name>` line per asset. */
+export const BRIDGE_CHECKSUMS = 'SHA256SUMS';
 const BRIDGE_SIGNER_WORKFLOW =
   'atsign-foundation/at_client_sdk/.github/workflows/at_client_web_bridge_release.yaml';
 const BRIDGE_SOURCE_REF = 'refs/heads/trunk';
 // at_client_web-bridge-<version>: a semantic version without build metadata or leading zeros.
-const BRIDGE_TAG_PATTERN =
+export const BRIDGE_TAG_PATTERN =
   /^at_client_web-bridge-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
-const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+export const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 /** Parses bridge.ref text into `{ tag, sha256, manifestSha256 }`, or throws naming what is wrong. */
 export function parseBridgeRef(text) {
@@ -24,9 +26,6 @@ export function parseBridgeRef(text) {
   }
   if (ref === null || typeof ref !== 'object' || Array.isArray(ref)) {
     throw new Error('bridge.ref must be a JSON object with "tag", "sha256" and "manifestSha256"');
-  }
-  if (ref.tag === 'unset') {
-    throw new Error('bridge.ref is not set: no bridge release is pinned yet; set "tag", "sha256" and "manifestSha256" in bridge.ref');
   }
   if (typeof ref.tag !== 'string' || !BRIDGE_TAG_PATTERN.test(ref.tag)) {
     throw new Error('bridge.ref "tag" must match at_client_web-bridge-<version>');
@@ -157,17 +156,22 @@ export function verifiedBundle({ root, env, exists }) {
   const source = resolveBundleSource({ root, env, exists });
   if (env.AT_CLIENT_WEB_BUNDLE) return readFileSync(source);
   const ref = parseBridgeRef(readFileSync(resolve(root, 'bridge.ref'), 'utf8'));
-  return verifyDownload(source, ref.sha256);
+  try {
+    return verifyDownload(source, ref.sha256);
+  } catch (error) {
+    throw new Error(`${error.message}; run \`npm run ci:prepare\``);
+  }
 }
 
 const TRAILING_SOURCE_MAP_COMMENT =
   /(?:^|\r?\n)[ \t]*\/\/#[ \t]*sourceMappingURL=[^\r\n]*(?:\r?\n)*[ \t]*$/u;
 
 /**
- * Drops a trailing `//# sourceMappingURL=...` line and returns the rest with
- * exactly one trailing newline. The release ships no map and copy-bundle
- * renames the file, so the comment would only point at a missing map. Text
- * whose last non-empty line is not such a comment is returned unchanged.
+ * Drops a trailing `//# sourceMappingURL=...` line, with the line break before
+ * it, and ends what is left with one newline; a blank line before the comment
+ * stays. The release ships no map and copy-bundle renames the file, so the
+ * comment would only point at a missing map. Text whose last non-empty line is
+ * not such a comment is returned unchanged.
  */
 export function stripSourceMapComment(text) {
   const match = TRAILING_SOURCE_MAP_COMMENT.exec(text);

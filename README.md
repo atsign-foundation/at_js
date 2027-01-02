@@ -73,6 +73,7 @@ JavaScript packages live in an npm workspace (`packages/*`, `tools/*`); Node 26 
 
 ```sh
 npm ci
+npm run ci:prepare --workspaces --if-present   # needs the GitHub CLI (gh); run before test and build
 npm run typecheck --workspaces --if-present
 npm run lint --workspaces --if-present
 npm run test --workspaces --if-present

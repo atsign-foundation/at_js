@@ -16,6 +16,9 @@ export const BRIDGE_TAG_PATTERN =
   /^at_client_web-bridge-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
 export const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
+/** [problem], followed by the command that fetches the pinned bridge. */
+const withFetchHint = (problem) => `${problem}; run \`npm run ci:prepare\``;
+
 /** Parses bridge.ref text into `{ tag, sha256, manifestSha256 }`, or throws naming what is wrong. */
 export function parseBridgeRef(text) {
   let ref;
@@ -42,13 +45,21 @@ export function sha256Hex(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-/** The file's bytes; throws, after deleting it, when their sha256 is not `expected`. */
-export function verifyDownload(file, expected) {
+/** The file's bytes, and what to report when their sha256 is not `expected`. */
+function readChecked(file, expected) {
   const bytes = readFileSync(file);
   const actual = sha256Hex(bytes);
-  if (actual !== expected) {
+  const mismatch =
+    actual === expected ? undefined : `checksum mismatch for ${basename(file)}: expected ${expected}, got ${actual}`;
+  return { bytes, mismatch };
+}
+
+/** The file's bytes; throws, after deleting it, when their sha256 is not `expected`. */
+export function verifyDownload(file, expected) {
+  const { bytes, mismatch } = readChecked(file, expected);
+  if (mismatch !== undefined) {
     rmSync(file, { force: true });
-    throw new Error(`checksum mismatch for ${basename(file)}: expected ${expected}, got ${actual}`);
+    throw new Error(mismatch);
   }
   return bytes;
 }
@@ -64,7 +75,7 @@ export function resolveBundleSource({ root, env, exists }) {
   }
   const fetched = resolve(root, '.bridge', BRIDGE_ASSET);
   if (!exists(fetched)) {
-    throw new Error(`missing ${fetched}; run \`npm run ci:prepare\` (or set AT_CLIENT_WEB_BUNDLE)`);
+    throw new Error(`${withFetchHint(`missing ${fetched}`)} (or set AT_CLIENT_WEB_BUNDLE)`);
   }
   return fetched;
 }
@@ -159,7 +170,7 @@ export function verifiedBundle({ root, env, exists }) {
   try {
     return verifyDownload(source, ref.sha256);
   } catch (error) {
-    throw new Error(`${error.message}; run \`npm run ci:prepare\``);
+    throw new Error(withFetchHint(error.message));
   }
 }
 
@@ -178,4 +189,62 @@ export function stripSourceMapComment(text) {
   if (match === null) return text;
   const body = text.slice(0, match.index);
   return body === '' ? '' : `${body}\n`;
+}
+
+/**
+ * The text of the fetched bridge, after checking its sha256 against bridge.ref.
+ * Never deletes the file, unlike verifyDownload, which fetch-bridge and copy-bundle use.
+ */
+function verifiedBridgeText({ root, exists }) {
+  let ref;
+  try {
+    ref = parseBridgeRef(readFileSync(resolve(root, 'bridge.ref'), 'utf8'));
+  } catch (error) {
+    throw new Error(`${error.message}; fix bridge.ref`);
+  }
+  const fetched = resolve(root, '.bridge', BRIDGE_ASSET);
+  if (!exists(fetched)) {
+    throw new Error(withFetchHint(`missing ${fetched}`));
+  }
+  const { bytes, mismatch } = readChecked(fetched, ref.sha256);
+  if (mismatch !== undefined) throw new Error(withFetchHint(mismatch));
+  return bytes.toString('utf8');
+}
+
+const DIST_FILES = ['dist/index.js', 'dist/index.d.ts', 'dist/dart/at_client.js'];
+
+/** Throws, naming its value, when AT_CLIENT_WEB_BUNDLE is set to a non-empty value. */
+function refuseOverride(env, refusal) {
+  const override = env.AT_CLIENT_WEB_BUNDLE;
+  if (override) throw new Error(refusal(override));
+}
+
+/**
+ * The check `prepublishOnly` runs, before any build: refuse the local-bundle
+ * override, and require bridge.ref to parse and the fetched bundle to match its
+ * sha256. Looks only at bridge.ref and .bridge/, never at dist/.
+ */
+export function publishGuard({ root, env, exists }) {
+  refuseOverride(env, (override) =>
+    `refusing to publish: AT_CLIENT_WEB_BUNDLE is set (${override}); publish from the bridge pinned in bridge.ref`);
+  verifiedBridgeText({ root, exists });
+}
+
+/**
+ * The check `prepack` runs after the build: require dist's three entry files and
+ * a dist/dart/at_client.js equal as UTF-8 text to the stripped, sha-verified bridge.
+ */
+export function verifyDist({ root, env, exists }) {
+  refuseOverride(env, (override) =>
+    `refusing to verify a dist built from AT_CLIENT_WEB_BUNDLE (${override}); build from the bridge pinned in bridge.ref`);
+  for (const rel of DIST_FILES) {
+    if (!exists(resolve(root, rel))) {
+      throw new Error(`missing ${rel}; run \`npm run build\``);
+    }
+  }
+  const expected = stripSourceMapComment(verifiedBridgeText({ root, exists }));
+  const actual = readFileSync(resolve(root, 'dist', 'dart', 'at_client.js'), 'utf8');
+  if (actual !== expected) {
+    throw new Error('dist/dart/at_client.js is not the stripped verified bridge; rebuild with `npm run build`');
+  }
 }

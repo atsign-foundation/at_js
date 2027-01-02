@@ -86,7 +86,7 @@ jobs:
           added="$(LC_ALL=C comm -13 "$dir/old-names" "$dir/new-names")"
           removed="$(LC_ALL=C comm -23 "$dir/old-names" "$dir/new-names")"
           {
-            printf 'Pins the bridge release `%s` in `packages/at_client_web/bridge.ref`. CI is dispatched on this branch and checks the checksums and build attestations of the bundle and the manifest.\n\n' "$tag"
+            printf 'Pins the bridge release `%s` in `packages/at_client_web/bridge.ref`. Select "Approve workflows to run" to start CI, which checks the checksums and build attestations of the bundle and the manifest.\n\n' "$tag"
             printf 'Error codes and bridge members compared with `%s`.\n\nAdded:\n\n' "$current"
             list "$added"
             printf '\nRemoved:\n\n'
@@ -118,5 +118,3 @@ jobs:
             --title "chore(at_client_web): pin bridge $tag" \
             --body-file "$RUNNER_TEMP/next-bridge-body.md"
           trap - EXIT
-          # Events made with GITHUB_TOKEN don't trigger workflows, so start CI on the bump branch explicitly.
-          gh workflow run ci.yaml --repo "$REPO" --ref "$branch"

@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseBridgeRef, sha256Hex } from '../scripts/bridge-lib.mjs';
+import { toAtError } from '../src/error.js';
 import {
   allCodes,
   bridgeMembers,
@@ -94,6 +95,14 @@ describe('bridge manifest', () => {
     const clientCodes = allCodes.filter((code) => code !== 'overflow' && !collection.has(code));
     expect(new Set(clientCodes)).toEqual(new Set(manifest().errorCodes));
     expect(new Set(collectionCodes)).toEqual(new Set(manifest().collectionErrorCodes));
+  });
+
+  it('toAtError keeps every manifest code and maps an unknown one to internal', () => {
+    requireV1();
+    for (const code of [...manifest().errorCodes, ...manifest().collectionErrorCodes]) {
+      expect(toAtError({ code, message: 'm' }).code).toBe(code);
+    }
+    expect(toAtError({ code: 'no_such_code', message: 'm' }).code).toBe('internal');
   });
 
   it('bridge interfaces equal the manifest surface', () => {

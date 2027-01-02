@@ -61,10 +61,12 @@ export type AtErrorCode =
   /**
    * A caller mistake. The message names the parameter, never its value.
    * - a malformed argument or an invalid namespace
+   * - an invalid `subscribe` regex
    */
   | 'invalid_argument'
   /**
    * The package's own code; the bridge never reports it.
+   * A subscription buffered more than 4096 events or stream errors the app did not consume.
    */
   | 'overflow'
   | CollectionErrorCode;

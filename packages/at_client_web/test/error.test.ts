@@ -5,11 +5,11 @@ import {
 
 describe('AtError', () => {
   it('an AtError is an Error carrying its code and the details it is given', () => {
-    const failures = [{ op: 'put', recipient: '@bob', kind: 'AtTimeoutException' }];
-    const error = new AtError('m', 'COLLECTION_PARTIAL_FAILURE', { id: 'i', owner: '@alice', kind: 'k', failures });
+    const failures = [{ op: 'put', recipient: '@bob', kind: 'TimeoutException' }];
+    const error = new AtError('m', 'COLLECTION_PARTIAL_FAILURE', { id: 'i', owner: '@alice', kind: 'CollectionOpException', failures });
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ name: 'AtError', message: 'm', code: 'COLLECTION_PARTIAL_FAILURE' });
-    expect(error).toMatchObject({ id: 'i', owner: '@alice', kind: 'k', failures });
+    expect(error).toMatchObject({ id: 'i', owner: '@alice', kind: 'CollectionOpException', failures });
   });
 
   it('an AtError without details leaves its detail fields undefined', () => {

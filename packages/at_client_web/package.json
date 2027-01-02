@@ -1,7 +1,7 @@
 {
   "name": "@atsign-foundation/at_client_web",
   "version": "0.1.0-alpha.1",
-  "description": "Alpha: atPlatform client for browsers. The API may change.",
+  "description": "Alpha: Atsign client for browsers. The API may change.",
   "license": "BSD-3-Clause",
   "repository": {
     "type": "git",

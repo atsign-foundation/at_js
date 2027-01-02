@@ -114,8 +114,6 @@ export type BridgeLoader = () => Promise<Bridge>;
 
 const bridgeGlobal = '__atsignAtClientWeb';
 const bundleLoadTimeoutMs = 60_000;
-const installTimeoutMs = 5_000;
-const installPollMs = 10;
 
 /** The bridge on the page's global, or undefined while nothing there has a `create` function. */
 function installed(): Bridge | undefined {
@@ -137,14 +135,12 @@ function injectBundle(): Promise<Bridge> {
     let script: HTMLScriptElement | undefined;
     let settled = false;
     let loadTimer: ReturnType<typeof setTimeout> | undefined;
-    let pollTimer: ReturnType<typeof setTimeout> | undefined;
     const settle = (outcome: () => void) => {
       if (settled) return;
       settled = true;
       if (loadTimer !== undefined) clearTimeout(loadTimer);
-      if (pollTimer !== undefined) clearTimeout(pollTimer);
-      // `script.remove()` does not stop an in-flight script: a late `onload`
-      // must not start a poll for a load that has already ended.
+      // `script.remove()` does not stop an in-flight script: its late `load`
+      // must not act on a load that has already ended.
       if (script) {
         script.onload = null;
         script.onerror = null;
@@ -166,14 +162,10 @@ function injectBundle(): Promise<Bridge> {
       );
       script.onerror = () => fail(`could not load ${script!.src}`, 'internal');
       script.onload = () => {
-        const installDeadline = performance.now() + installTimeoutMs;
-        const poll = () => {
-          const bridge = installed();
-          if (bridge) settle(() => resolve(bridge));
-          else if (performance.now() >= installDeadline) fail(`${script!.src} did not install the bridge`, 'internal');
-          else pollTimer = setTimeout(poll, installPollMs);
-        };
-        poll();
+        // The bundle installs the bridge as it runs, before `load` fires.
+        const bridge = installed();
+        if (bridge) settle(() => resolve(bridge));
+        else fail(`${script!.src} did not install the bridge`, 'internal');
       };
       document.head.appendChild(script);
     } catch (error) {

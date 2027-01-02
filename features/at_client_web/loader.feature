@@ -2,7 +2,7 @@
 # every later load; a failed load is forgotten, so the next call tries again.
 # Race: removing the script does not stop an in-flight script; it may still run
 # and install the bridge, and the next call then reuses it instead of
-# injecting. Both handlers are cleared and the pending install poll is stopped.
+# injecting. Both handlers are cleared when a load ends.
 # Forgery: any script on the page is trusted, as it can set the bridge's global;
 # a value there with no create function is not taken for the bridge. The
 # script's URL is resolved from the module's own URL. Replay does not apply.
@@ -36,7 +36,7 @@ Feature: The Dart bundle loads once and a failed load can be retried
 
   Scenario: rejects with an internal AtError when the script installs nothing
     Given the bundle script loads but installs no bridge
-    When the install wait ends
+    When loadBridge is called
     Then loadBridge rejects with AtError code internal
     And the script is removed from the page
 
@@ -79,12 +79,6 @@ Feature: The Dart bundle loads once and a failed load can be retried
     When loadBridge is called twice
     Then the first call rejects with that error and the second runs the loader again
 
-  Scenario: a wall clock jump during the install wait does not end it
-    Given the bundle script has loaded and the bridge is not installed yet
-    When the wall clock jumps past the install wait and the bridge is then installed
-    Then the load resolves with that bridge
-    And the script is not removed
-
   Scenario: a bundle request that never loads rejects timeout after 60 s
     Given the bundle script is injected and neither loads nor fails
     When 60 s pass
@@ -107,11 +101,11 @@ Feature: The Dart bundle loads once and a failed load can be retried
     Then loadBridge still resolves with that bridge
     And the script is not removed
 
-  Scenario: the bundle deadline covers a slow download and the install
-    Given the script loads at 59 s and the bridge is installed at 59.5 s
+  Scenario: a bundle that loads just inside the deadline resolves
+    Given the script loads at 59 s and has installed the bridge
     When the 60 s deadline passes
     Then the load resolves
-    And a script that loads at 59.9 s and installs nothing rejects timeout, not internal, at 60 s
+    And the script is not removed
 
   Scenario: does not take a global without a create function for the bridge
     Given the bridge global holds a value with no create function

@@ -180,7 +180,6 @@ describe('the default loader', () => {
       const settled = expect(loading).rejects.toMatchObject({ name: 'AtError', code: 'internal' });
       expect(scripts, String(value)).toHaveLength(1);
       scripts[0]!.onload!();
-      await vi.advanceTimersByTimeAsync(5_000);
       await settled;
     }
   }));
@@ -222,31 +221,15 @@ describe('the default loader', () => {
   it('rejects with an internal AtError when the script installs nothing', () => withFakeTimers(async () => {
     const scripts = stubDocument();
     const loading = loadBridge();
-    let done = false;
-    void loading.then(() => { done = true; }, () => { done = true; });
-    const settled = expect(loading).rejects.toMatchObject({ name: 'AtError', code: 'internal' });
     scripts[0]!.onload!();
+    await expect(loading).rejects.toMatchObject({
+      name: 'AtError',
+      code: 'internal',
+      message: `${scripts[0]!.src} did not install the bridge`,
+    });
     expectScripts(scripts[0]!);
-    await vi.advanceTimersByTimeAsync(4_990);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(10);
-    expect(done).toBe(true);
-    await settled;
     expect(scripts[0]!.removed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
-  }));
-
-  it('a wall clock jump during the install wait does not end it', () => withFakeTimers(async () => {
-    const scripts = stubDocument();
-    const loading = loadBridge();
-    const settled = expect(loading).resolves.toBe(fakeBridge);
-    scripts[0]!.onload!();
-    vi.setSystemTime(Date.now() + 60_000);
-    await vi.advanceTimersByTimeAsync(10);
-    vi.stubGlobal('__atsignAtClientWeb', fakeBridge);
-    await vi.advanceTimersByTimeAsync(10);
-    await settled;
-    expect(scripts[0]!.removed).toBe(false);
   }));
 
   it('a bundle request that never loads rejects timeout after 60 s', () => withFakeTimers(async () => {
@@ -294,42 +277,16 @@ describe('the default loader', () => {
     expectScripts(scripts[0]!);
   }));
 
-  it('the bundle deadline covers a slow download and the install', () => withFakeTimers(async () => {
-    const slow = stubDocument();
+  it('a bundle that loads just inside the deadline resolves', () => withFakeTimers(async () => {
+    const scripts = stubDocument();
     const loading = loadBridge();
     await vi.advanceTimersByTimeAsync(59_000);
-    slow[0]!.onload!();
-    await vi.advanceTimersByTimeAsync(500);
     vi.stubGlobal('__atsignAtClientWeb', fakeBridge);
-    await vi.advanceTimersByTimeAsync(10);
+    scripts[0]!.onload!();
     await expect(loading).resolves.toBe(fakeBridge);
-    expect(slow[0]!.removed).toBe(false);
-    expectScripts(slow[0]!);
     await vi.advanceTimersByTimeAsync(1_000);
-    await expect(loading).resolves.toBe(fakeBridge);
-    expect(slow[0]!.removed).toBe(false);
-    expectScripts(slow[0]!);
-    expect(vi.getTimerCount()).toBe(0);
-
-    setBridgeLoader();
-    vi.unstubAllGlobals();
-    const late = stubDocument();
-    const expired = loadBridge();
-    let lateDone = false;
-    void expired.then(() => { lateDone = true; }, () => { lateDone = true; });
-    const settled = expect(expired).rejects.toMatchObject({
-      code: 'timeout',
-      message: 'the bridge bundle did not load within 60 s',
-    });
-    await vi.advanceTimersByTimeAsync(59_900);
-    late[0]!.onload!();
-    await vi.advanceTimersByTimeAsync(99);
-    expect(lateDone).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(lateDone).toBe(true);
-    await settled;
-    expect(late[0]!.removed).toBe(true);
-    expectScripts(late[0]!);
+    expect(scripts[0]!.removed).toBe(false);
+    expectScripts(scripts[0]!);
     expect(vi.getTimerCount()).toBe(0);
   }));
 });

@@ -1,7 +1,9 @@
 // Compiled by `npm run typecheck` against dist/index.d.ts; it has no runtime.
 // It checks that `AtError` is an `Error` with a string code, that `AtErrorCode`
 // has the members listed below, and that the fields of `AtError` and
-// `AtErrorFailure` are read-only. It does not list every code.
+// `AtErrorFailure` are read-only. It does not list every code: the lists in
+// `test/surface-lists.ts` do, and `test/manifest.test.ts` compares them with the
+// pinned release's manifest.
 import type * as impl from '../../dist/index.js';
 
 export const errorOut: Error & { code: string } = {} as impl.AtError;

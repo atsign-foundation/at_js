@@ -39,12 +39,30 @@ jobs:
           current="$(node --input-type=module -e 'const m = await import(process.argv[1]); const { readFileSync } = await import("node:fs"); process.stdout.write(m.parseBridgeRef(readFileSync(process.argv[2], "utf8")).tag)' "$lib" packages/at_client_web/bridge.ref)"
           lib_names="$(node --input-type=module -e 'const m = await import(process.argv[1]); console.log(m.BRIDGE_REPO, m.BRIDGE_ASSET, m.BRIDGE_MANIFEST, m.BRIDGE_CHECKSUMS, m.SHA256_PATTERN.source)' "$lib")"
           read -r repo asset manifest sums sha256 <<< "$lib_names"
-          releases="$(gh release list --repo "$repo" --exclude-drafts --limit 100 --json tagName,createdAt \
-            --jq 'sort_by(.createdAt) | reverse | .[].tagName')"
+          releases="$(gh release list --repo "$repo" --exclude-drafts --limit 100 --json tagName --jq '.[].tagName')"
           # Release tags are data on stdin: only one that matches the pattern reaches the shell.
-          tag="$(node --input-type=module -e 'const m = await import(process.argv[1]); const { readFileSync } = await import("node:fs"); const tags = readFileSync(0, "utf8").split("\n"); process.stdout.write(tags.find((t) => m.BRIDGE_TAG_PATTERN.test(t)) ?? "")' "$lib" <<< "$releases")"
+          # Prints the highest matching tag by semver, then "newer" if it is above the pinned one.
+          picked="$(node --input-type=module -e '
+            const m = await import(process.argv[1]);
+            const { readFileSync } = await import("node:fs");
+            const key = (id) => (/^\d+$/.test(id) ? [0, BigInt(id)] : [1, id]);
+            const byId = (a, b) => { const [i, x] = key(a), [j, y] = key(b); return i - j || (x > y) - (x < y); };
+            const order = (a, b) => {
+              const [x, y] = [a, b].map((t) => m.BRIDGE_TAG_PATTERN.exec(t));
+              const core = byId(x[1], y[1]) || byId(x[2], y[2]) || byId(x[3], y[3]);
+              // A release is above its prereleases.
+              if (core || !x[4] || !y[4]) return core || !!y[4] - !!x[4];
+              const [p, q] = [x[4], y[4]].map((s) => s.slice(1).split("."));
+              const i = p.findIndex((id, n) => id !== q[n]);
+              return i < 0 || i >= q.length ? p.length - q.length : byId(p[i], q[i]);
+            };
+            const tags = readFileSync(0, "utf8").split("\n").filter((t) => m.BRIDGE_TAG_PATTERN.test(t));
+            const top = tags.sort(order).at(-1);
+            if (top) console.log(top, order(top, process.argv[2]) > 0 ? "newer" : "");
+          ' "$lib" "$current" <<< "$releases")"
+          read -r tag newer <<< "$picked"
           echo "newest: ${tag:-none}; pinned: $current"
-          if [[ -z "$tag" || "$tag" == "$current" ]]; then exit 0; fi
+          if [[ "$newer" != newer ]]; then exit 0; fi
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
           gh release download "$tag" --repo "$repo" --pattern "$sums" --dir "$dir" \

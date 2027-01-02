@@ -1,5 +1,5 @@
-// Compiled by `npm run typecheck` against dist/index.d.ts; it has no runtime.
-// It pins the exported surface so a signature change shows up here.
+// Compiled by `npm run typecheck` against dist/index.d.ts; it has no runtime. It pins
+// the exported surface so a signature change shows up here.
 import type * as impl from '../../dist/index.js';
 
 export const errorOut: Error & { code: string } = {} as impl.AtError;

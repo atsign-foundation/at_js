@@ -152,7 +152,7 @@ describe('the default loader', () => {
     const scripts = stubDocument();
     const [a, b] = [loadBridge(), loadBridge()];
     expect(scripts).toHaveLength(1);
-    expect(scripts[0]!.src).toMatch(/\/dart\/at_client\.js$/);
+    expect(scripts[0]!.src).toBe(new URL('../src/dart/at_client.js', import.meta.url).href);
     expect(scripts[0]!.async).toBe(true);
     expectScripts(scripts[0]!);
     vi.stubGlobal('__atsignAtClientWeb', fakeBridge);

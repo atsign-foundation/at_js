@@ -195,7 +195,10 @@ Install the workspace and fetch the pinned bridge first, as described in the [re
 ```sh
 npm run typecheck && npm run lint && npm test
 npm run build   # copies the bundle to dist/dart/at_client.js
+npx playwright install chromium && npm run e2e
 ```
+
+`E2E_PORT` sets the e2e server's port (default 4173). An empty value counts as unset, and anything but a whole number from 0 to 65535 is an error. The server appends run records to `e2e/runs/`, or to `E2E_RUNS_DIR`. One server process is the only writer of a run file, so servers running at the same time need separate `E2E_RUNS_DIR` values.
 
 To build from a bundle you built yourself, set `AT_CLIENT_WEB_BUNDLE=/path/to/at_client_web.js`; the build warns that its checksum is not checked. `npm test` still needs the fetched bridge, for the release's manifest. `npm pack` and `npm publish` fail while `AT_CLIENT_WEB_BUNDLE` is set to a non-empty value. A refused `npm pack` leaves that bundle in `dist/` until the next build.
 A scheduled workflow opens a pin bump pull request when a newer bridge release exists; CI then runs the full check against it.

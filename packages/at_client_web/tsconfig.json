@@ -16,6 +16,7 @@
     "src",
     "test/*.ts",
     "scripts",
+    "e2e",
     "*.config.ts"
   ],
   "exclude": ["dist", "node_modules"]

@@ -28,7 +28,7 @@ function root(sha256 = sha256Hex(Buffer.from(bundle))): string {
   return dir;
 }
 
-type CommandResult = { status: number; stdout?: string };
+type CommandResult = { status: number | null; stdout?: string };
 type CommandRunner = (command: string, args: string[]) => CommandResult;
 
 /** A gh that can attest; its downloads write `released` for the manifest and `bundle` otherwise. */
@@ -108,6 +108,26 @@ describe('fetchBridge', () => {
       expect(readdirSync(join(dir, '.bridge')), asset).toEqual([]);
     }
   });
+
+  it('fetch-bridge keeps both files when it refuses gh', async () => {
+    const fetchBridge = await loadFetchBridge();
+    const calls: string[][] = [];
+    const able = gh(calls);
+    const refused: [CommandRunner, RegExp][] = [
+      [(c, args) => (args[2] === '--help' ? { status: 0, stdout: '--source-ref' } : able(c, args)), / is missing --deny-/],
+      [(_command, args) => (calls.push(args), { status: null }), /^cannot run gh: /],
+    ];
+    for (const [run, message] of refused) {
+      const dir = root();
+
+      expect(() => fetchBridge({ run, root: dir })).toThrow(message);
+
+      expect(calls.some((args) => args[0] === 'release')).toBe(false);
+      for (const name of [BUNDLE, MANIFEST]) {
+        expect(readFileSync(join(dir, '.bridge', name), 'utf8')).toBe(`existing ${name}`);
+      }
+    }
+  });
 });
 
 describe('copy-bundle script', () => {
@@ -128,7 +148,8 @@ describe('copy-bundle script', () => {
   const built = (dir: string) => join(dir, 'dist', 'dart', 'at_client.js');
 
   it('copy-bundle copies the pinned bundle without its source map comment', () => {
-    const released = `${bundle}//# sourceMappingURL=at_client_web.js.map\n`;
+    // As released: a blank line precedes the comment, and stays.
+    const released = `${bundle}\n//# sourceMappingURL=at_client_web.js.map\n`;
     const dir = root(sha256Hex(Buffer.from(released)));
     writeFileSync(join(dir, '.bridge', BUNDLE), released);
 
@@ -136,7 +157,7 @@ describe('copy-bundle script', () => {
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toBe('');
-    expect(readFileSync(built(dir), 'utf8')).toBe(bundle);
+    expect(readFileSync(built(dir), 'utf8')).toBe(`${bundle}\n`);
   });
 
   it('copy-bundle copies the AT_CLIENT_WEB_BUNDLE bundle and warns that its checksum is not checked', () => {
@@ -158,7 +179,7 @@ describe('copy-bundle script', () => {
     const result = copyBundle(dir);
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('checksum mismatch');
+    expect(result.stderr).toMatch(/checksum mismatch for at_client_web\.js: .*; run `npm run ci:prepare`/);
     expect(existsSync(join(dir, '.bridge', BUNDLE))).toBe(false);
     expect(existsSync(built(dir))).toBe(false);
   });

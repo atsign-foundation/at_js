@@ -38,8 +38,8 @@ jobs:
           # The repository, asset names, tag pattern and bridge.ref parser come from the bridge scripts' shared module.
           lib=./packages/at_client_web/scripts/bridge-lib.mjs
           current="$(node --input-type=module -e 'const m = await import(process.argv[1]); const { readFileSync } = await import("node:fs"); process.stdout.write(m.parseBridgeRef(readFileSync(process.argv[2], "utf8")).tag)' "$lib" packages/at_client_web/bridge.ref)"
-          lib_names="$(node --input-type=module -e 'const m = await import(process.argv[1]); console.log(m.BRIDGE_REPO, m.BRIDGE_ASSET, m.BRIDGE_MANIFEST)' "$lib")"
-          read -r repo asset manifest <<< "$lib_names"
+          lib_names="$(node --input-type=module -e 'const m = await import(process.argv[1]); console.log(m.BRIDGE_REPO, m.BRIDGE_ASSET, m.BRIDGE_MANIFEST, m.BRIDGE_CHECKSUMS, m.SHA256_PATTERN.source)' "$lib")"
+          read -r repo asset manifest sums sha256 <<< "$lib_names"
           releases="$(gh release list --repo "$repo" --exclude-drafts --limit 100 --json tagName,createdAt \
             --jq 'sort_by(.createdAt) | reverse | .[].tagName')"
           # Release tags are data on stdin: only one that matches the pattern reaches the shell.
@@ -48,15 +48,28 @@ jobs:
           if [[ -z "$tag" || "$tag" == "$current" ]]; then exit 0; fi
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
-          gh release download "$tag" --repo "$repo" --pattern "$asset.sha256" --dir "$dir"
+          gh release download "$tag" --repo "$repo" --pattern "$sums" --dir "$dir" \
+            || { echo "cannot download $sums of $tag" >&2; exit 1; }
           gh release download "$tag" --repo "$repo" --pattern "$manifest" --dir "$dir"
           gh release download "$current" --repo "$repo" --pattern "$manifest" --dir "$dir/pinned"
-          sha="$(cut -d' ' -f1 "$dir/$asset.sha256")"
-          [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "malformed checksum file $dir/$asset.sha256 for $tag: expected 64 lowercase hex characters" >&2; exit 1; }
+          # The hash on the one "<sha256>  <name>" line for an asset. The list is release content, so it is never printed.
+          listed() {
+            local line hash found=()
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              hash="${line%%  *}"
+              if [[ "$line" == "$hash  $1" && "$hash" =~ $sha256 ]]; then found+=("$hash"); fi
+            done < "$dir/$sums"
+            (( ${#found[@]} == 1 )) \
+              || { echo "$sums of $tag must list $1 on exactly one line: 64 lowercase hex characters, two spaces, the name" >&2; return 1; }
+            echo "${found[0]}"
+          }
+          sha="$(listed "$asset")"
+          manifest_sha="$(listed "$manifest")"
+          [[ "$(sha256sum "$dir/$manifest" | cut -d' ' -f1)" == "$manifest_sha" ]] \
+            || { echo "$manifest of $tag does not match its line in $sums" >&2; exit 1; }
           # The next step runs only if the checks above and the manifest parses below pass, so it trusts these files.
           jq -e .schemaVersion "$dir/$manifest" > /dev/null \
             || { echo "manifest $dir/$manifest for $tag must be JSON with a schemaVersion, which is required" >&2; exit 1; }
-          manifest_sha="$(sha256sum "$dir/$manifest" | cut -d' ' -f1)"
           # Release content is untrusted: a name that is not an identifier fails the job.
           names() {
             # A rejected value is printed as one JSON string with # escaped, so the log shows it as plain text on one line.
